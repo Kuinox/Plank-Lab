@@ -158,7 +158,7 @@ unsorted rows is not a defect; the oracle checks declared orders only on the app
 - **`ulong` written to an unannotated (signed) INT64 column gets statistics in unsigned order** (64-bit sibling of the
   `uint` / INT32 finding above): min/max follow the CLR type, so min > max in the column's order for values above
   `long.MaxValue`. All encodings, required and optional. The 32-bit `uint` form (oracle agent's finding) also reproduces through `WTM1` (PLAIN, PLAIN_DICTIONARY, ...). Repro: [`repros/statistics-ulong-in-signed-int64-order/`](repros/statistics-ulong-in-signed-int64-order/).
-  The earlier oracle keyed min/max by CLR type, which is why it could not see either bug; it now keys by the column's
+  The same defect shows through value converters whose PHYSICAL CLR type is `uint`/`ulong` on an unannotated column (`WTM1` converter-unsigned-physical, all encodings). The earlier oracle keyed min/max by CLR type, which is why it could not see either bug; it now keys by the column's
   physical + logical type.
 
 ## Writer-route observations (writer agent, 2026-11-27) - limitations, not defects
@@ -183,6 +183,13 @@ Found while adding `WTM1` / `WNS1` / `WGS1`. Each is asserted by the route that 
   `RowReaderOptions` (null pool, `WorkerCount <= 0`, `MaxReadAheadRowGroups` -1/2/int.Max rejected at creation), `Serialize` over exact /
   empty / offset-sliced / Memory-sliced inputs, merger counters and closed-state refusals, appender with `AppendToLatestRowGroup`.
   Behaviour note, not a defect: importing a file into a merger skips zero-row groups, and the merger's `RowGroupCount` agrees with the file.
+
+## Open library defect found by the resource-budget seeds (reader agent, 2026-11-27)
+
+- **`PageMetadataReader.ScanPageLocations` throws `OverflowException` for a page header with `compressed_page_size = int.MaxValue`** (via `ParquetColumnChunkMetadata.OpenPages()`),
+  where `CorruptParquetException` is required. Repro: `fuzz/repros/page-metadata-scan-overflow/`. The other ~1,900 declared-huge-size/count/list-length/binary-length/page-header seeds
+  (`fuzz/reader-resource-seeds/`, made by `fuzz/resource-seeds.py`) were all rejected cleanly within the allocation/time budget (`ResourceBudget`), and every prefix of 86 valid files through
+  four source flavours (`fuzz/reader-truncation-seeds/`, route `TRNC`) was rejected with `CorruptParquetException`.
 
 ## Fuzz-harness defects (fixed)
 
