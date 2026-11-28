@@ -25,7 +25,9 @@ on them.
   **silent** variant is reported at mutant **#22** of the same run: on the unmodified pyarrow seed `pa-u8_opt-v1.0-dp2.0-d1-r00.bin`
   `Column<T?>` rejects "RLE literal run group count 536870918 is too large" while `NestedColumn` (generic overload) wraps
   536870918·8 to 48 and returns data without error. The checked agent's bounds-checked build confirms the over-read
-  (`PLANK-OOB` read of 8 bytes at offset 0 of a 5-byte span on AVX2, silent there; scalar/SSE throw), see
+  (`PLANK-OOB` read of 8 bytes at offset 0 of a 5-byte span on AVX2, silent there; scalar/SSE throw; on the fuzzer's own
+  repro: `PLANK-OOB read of 2 byte(s) at offset 8 of a 8-byte span` at ColumnChunkReader.cs:3911,
+  `DecodeDictionaryLiteralInt32IndexesSmall`, before the exception), see
   `Plank.Fuzzing.Checked/Probe/README.md`; page guards cannot see it (in-buffer sub-slice over-read,
   [`notes/guard-vs-canary-in-buffer-overread.md`](notes/guard-vs-canary-in-buffer-overread.md)).
   Harness gap that hid it from the reader target: a flat dictionary column was read only through the validating batched

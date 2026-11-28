@@ -47,3 +47,14 @@ the oracle decides impossibility with exact (BigInteger) arithmetic: a run claim
 holds must be rejected with `CorruptParquetException`; returning values for it, or throwing anything else, is a
 finding. The twin-path oracle (`StructuredPageMutator.Twins.cs`) additionally requires every Plank decode path
 of the same column (T, T?, converter, pruner, borrow options, nested, binary, row reader) to agree.
+
+## Under the bounds-checked build (checked agent, Plank-Lab 1820d1e, `-p:PlankCheckedAccess=true`)
+
+On the default tier (AVX2+BMI2) this file performs a real out-of-bounds read *before* the exception the plain build
+shows: `PLANK-OOB read of 2 byte(s) at offset 8 of a 8-byte span (span from ColumnChunkReader.cs:3886) at
+ColumnChunkReader.cs:3911: 2 byte(s) past its end` — `DecodeDictionaryLiteralInt32IndexesSmall`, width 2,
+`Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref source, byteIndex))` reading past the 8-byte literal slice with no bound.
+The `ArgumentOutOfRangeException` comes later, when the remainder is sliced. Scalar/SSE (`DOTNET_EnableHWIntrinsic=0` /
+`DOTNET_EnableAVX2=0`) give `IndexOutOfRangeException` from the runtime span checks, with no unchecked read. Per-tier
+tables: `Plank.Fuzzing.Checked/Probe/README.md`. The guard allocator cannot see it (in-buffer sub-slice over-read; same
+exception with guard off/end/start, `fuzz/notes/guard-vs-canary-in-buffer-overread.md`).
