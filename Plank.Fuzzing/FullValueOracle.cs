@@ -526,9 +526,10 @@ public static class FullValueOracle
             }
             return groups;
         }
-        catch (Exception error) when (error is Ps.ParquetException or InvalidDataException or ArgumentOutOfRangeException)
+        catch (Exception error) when (error is Ps.ParquetException or InvalidDataException or ArgumentOutOfRangeException
+                                          or OutOfMemoryException)
         {
-            // Arrow's verdict on the file is ReaderAcceptanceOracle's business.
+            // Arrow's verdict on the file is ReaderAcceptanceOracle's business (OOM: Arrow gave up on a huge count).
             return null;
         }
     }

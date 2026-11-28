@@ -20,11 +20,28 @@ on them.
   **Found by fuzzing, without special-casing:** after the structured mutator gained arithmetic-overflow boundary values for
   every count/length field (`StructuredPageMutator.Overflow.cs`), an ordinary run over the committed pyarrow + gap seeds
   reported it at the **156th** structured mutant (5 reports in the first 2,580 mutants, all this bug; again at #2,974 on a
-  Brotli-recompressed page). Why it was missed before: no mutator wrote a group count whose products with ×8 / ×bit width
+  Brotli-recompressed page) — the exception variant (scalar span bounds trip). With the twin-path oracle (every Plank decode
+  path of the same column, incl. `NestedColumn` on flat columns, must agree) and full (2^width-entry) dictionaries, the
+  **silent** variant is reported at mutant **#22** of the same run: on the unmodified pyarrow seed `pa-u8_opt-v1.0-dp2.0-d1-r00.bin`
+  `Column<T?>` rejects "RLE literal run group count 536870918 is too large" while `NestedColumn` (generic overload) wraps
+  536870918·8 to 48 and returns data without error. The checked agent's bounds-checked build confirms the over-read
+  (`PLANK-OOB` read of 8 bytes at offset 0 of a 5-byte span on AVX2, silent there; scalar/SSE throw), see
+  `Plank.Fuzzing.Checked/Probe/README.md`; page guards cannot see it (in-buffer sub-slice over-read,
+  [`notes/guard-vs-canary-in-buffer-overread.md`](notes/guard-vs-canary-in-buffer-overread.md)).
+  Harness gap that hid it from the reader target: a flat dictionary column was read only through the validating batched
+  path and the first `CorruptParquetException` ended the input; the target now runs the twin-path check (every column ×
+  every path, isolated) for every input. Why it was missed before: no mutator wrote a group count whose products with ×8 / ×bit width
   wrap 32 bits while keeping the page envelope valid, and byte-level mutation cannot plant such a varint inside a
   compressed, CRC'd page.
 
 ## Library defects found by the overflow-boundary mutations (oracle agent, 2026-11-28)
+
+- **The whole-page (nested) decoder accepts dictionary pages the flat decoder rejects** (twin-path oracle). On the same
+  flat dictionary column, `NestedColumn<T>` returns values where `Column<T?>` throws `CorruptParquetException`: (a) a
+  REQUIRED column's v2 page declaring level bytes is decoded with the values shifted past them; (b) zero-length RLE runs
+  in the index stream are accepted (the generic `DecodeDictionaryIndexesIntoBuffer<T>` lacks the `runLength == 0` check of
+  the `int` overload). Silent acceptance of corrupt data on one path; same generic-overload drift as the canary.
+  Repro: [`repros/nested-path-accepts-what-flat-rejects/`](repros/nested-path-accepts-what-flat-rejects/).
 
 - **v2 page level byte lengths overflow `int` → `OverflowException`.** A DataPageV2 header with
   `repetition_levels_byte_length` (or definition) = 2147483647 makes `checked((int)(rep + def))` throw `OverflowException`

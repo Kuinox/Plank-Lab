@@ -550,6 +550,12 @@ public static class PlankReaderFuzzTarget
         // Strict defaults on. Non-strict binding is a separate matching pass
         // over the requested schema against the file's, so half the projection
         // cases now take it.
+        // oracle agent: every column through every Plank decode path (T, T?, NestedColumn also on flat columns, converter,
+        // pruner, borrow options, binary, row reader), each failure isolated per column and path, before this target's
+        // own reads: a CorruptParquetException in one path or column used to end the input before the others ran
+        // (the canary's flat dictionary column was only ever read through the validating batched path).
+        StructuredPageMutator.CheckTwinPaths(fileBytes);
+
         var options = new ParquetReaderOptions
         {
             BufferPool = bufferPool,

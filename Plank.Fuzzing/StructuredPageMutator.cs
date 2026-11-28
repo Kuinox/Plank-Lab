@@ -167,6 +167,7 @@ public static partial class StructuredPageMutator
                 var meta = chunk.Child(3)!;
                 var chunkStart = output.Count;
                 long? dictionaryOffset = null, dataOffset = null;
+                long chunkUncompressed = 0;
                 foreach (var page in pages[g][c])
                 {
                     if (page.IsDictionary)
@@ -191,13 +192,16 @@ public static partial class StructuredPageMutator
                         v2.Set(7, Bool, codec != 0);
                         v2.Remove(8);
                     }
+                    var headerStart = output.Count;
                     Write(output, header);
+                    chunkUncompressed += output.Count - headerStart + page.Body.Length;
                     output.AddRange(stored);
                 }
                 var chunkSize = output.Count - chunkStart;
-                uncompressedTotal += chunkSize;
+                uncompressedTotal += chunkUncompressed;
                 meta.SetLong(4, I32, codec);
-                meta.SetLong(6, I64, chunkSize); // approximate when compressed; no reader validates it
+                // total_uncompressed_size = headers + uncompressed pages (Plank bounds each page's size by it).
+                meta.SetLong(6, I64, chunkUncompressed);
                 meta.SetLong(7, I64, chunkSize);
                 meta.SetLong(9, I64, dataOffset ?? chunkStart);
                 if (dictionaryOffset is { } d) meta.SetLong(11, I64, d); else meta.Remove(11);
@@ -863,6 +867,9 @@ public static partial class StructuredPageMutator
     static readonly StreamWriter? VerdictLog = Environment.GetEnvironmentVariable("PLANK_FUZZ_VERDICTS") is { Length: > 0 } verdictPath
         ? new StreamWriter(verdictPath, append: true) { AutoFlush = true } : null;
     static string MutantId = "";
+    // PLANK_FUZZ_SAVE_IDS=id,id,...: dump those mutants (ids as in PLANK_FUZZ_VERDICTS) to the dump directory.
+    static readonly HashSet<string> SaveIds = [.. (Environment.GetEnvironmentVariable("PLANK_FUZZ_SAVE_IDS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)];
+    static readonly bool TraceMutant = Environment.GetEnvironmentVariable("PLANK_FUZZ_TRACE_MUTANT") == "1";
     static readonly int Stack = int.TryParse(Environment.GetEnvironmentVariable("PLANK_FUZZ_STACK"), out var stack) ? stack : 0;
 
     public static long Mutants, BothReject, PlankOnlyReject, ArrowOnlyReject, BothAccept, Findings, BaselineFailures, Seeds;
@@ -935,11 +942,26 @@ public static partial class StructuredPageMutator
                     }
                     if (next is not { } n)
                         break;
+                    // Impossibility is judged on the file as mutated so far: a later mutation can void an earlier
+                    // one (all-null levels make truncated value bytes unnecessary), so only the last verdict counts.
                     m = (n.File, new Mutation(m.Mutation.Kind + "+" + n.Mutation.Kind, m.Mutation.Detail + " | " + n.Mutation.Detail,
-                        m.Mutation.Impossible || n.Mutation.Impossible));
+                        n.Mutation.Impossible));
                 }
                 Mutants++;
                 MutantId = $"{Path.GetFileName(path)}#{i}";
+                if (SaveIds.Contains(MutantId))
+                {
+                    Directory.CreateDirectory(dumpDirectory);
+                    File.WriteAllBytes(Path.Combine(dumpDirectory, "saved-" + MutantId.Replace('#', '_') + ".parquet"), m.File);
+                    Console.Error.WriteLine($"SAVED\t{MutantId}\t{m.Mutation.Kind}\t{m.Mutation.Detail}");
+                }
+                // PLANK_FUZZ_TRACE_MUTANT=1: a process-killing mutant (runtime OOM, stack overflow) is on disk and named first.
+                if (TraceMutant)
+                {
+                    Directory.CreateDirectory(dumpDirectory);
+                    File.WriteAllBytes(Path.Combine(dumpDirectory, "current.parquet"), m.File);
+                    Console.Error.WriteLine($"MUTANT\t{MutantId}\t{m.Mutation.Kind}\t{m.Mutation.Detail}");
+                }
                 // PLANK_FUZZ_GUARD: a guard fault kills the process, so the mutant is on disk first (and named on stderr).
                 if (GuardMemory.Enabled)
                 {
@@ -1012,8 +1034,10 @@ public static partial class StructuredPageMutator
                 }
             }
         }
-        catch (Exception error) when (error is not OutOfMemoryException)
+        catch (Exception)
         {
+            // Includes OutOfMemoryException: Arrow (ParquetSharp) sizes allocations from header counts and gives up
+            // on huge ones; that is the oracle declining to judge, not a Plank fault (Plank's OOM still kills us).
             arrowTraces = null;
         }
 

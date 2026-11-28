@@ -22,6 +22,41 @@ static class Program
 {
     static int Main(string[] args)
     {
+        // verdict <file>...: Plank's verdict per column (file-schema physical read), with the exception, for triage.
+        if (args.Length >= 2 && args[0] == "verdict")
+        {
+            foreach (var path in args[1..])
+            {
+                var bytes = File.ReadAllBytes(path);
+                if (bytes.Length > 5 && !bytes.AsSpan(0, 4).SequenceEqual("PAR1"u8) && bytes.AsSpan(1, 4).SequenceEqual("PAR1"u8))
+                    bytes = bytes[1..];
+                try
+                {
+                    using var reader = new Plank.Reading.Logical.ParquetReader();
+                    reader.Reset(new Plank.Reading.MemoryReadSource(bytes));
+                    for (var g = 0; g < reader.RowGroups.Count; g++)
+                        for (var c = 0; c < reader.Schema.LeafColumns.Length; c++)
+                        {
+                            try
+                            {
+                                var trace = ColumnTrace.CapturePlank(reader.RowGroups[g], reader.Schema.LeafColumns[c]);
+                                Console.WriteLine($"VERDICT\t{path}\t{g}\t{c}\taccept\t{trace.EntryCount} entries");
+                            }
+                            catch (Exception e)
+                            {
+                                Console.WriteLine($"VERDICT\t{path}\t{g}\t{c}\t{e.GetType().Name}\t{e.Message}");
+                                Console.WriteLine(e.StackTrace?.Split('\n').FirstOrDefault(static l => l.Contains("Plank.", StringComparison.Ordinal) && !l.Contains("Fuzzing", StringComparison.Ordinal))?.Trim());
+                            }
+                        }
+                }
+                catch (Exception e)
+                {
+                    Console.WriteLine($"VERDICT\t{path}\tfile\t{e.GetType().Name}\t{e.Message}");
+                }
+            }
+            return 0;
+        }
+
         // Structure-aware page mutation (StructuredPageMutator): structured <per-seed> <rng-seed> <dump-dir> <file|dir>...
         if (args.Length >= 5 && args[0] == "structured")
         {

@@ -71,11 +71,17 @@ public static partial class StructuredPageMutator
                     verdicts.Add(("RowReaderCore", rv));
                 TwinReads += verdicts.Count;
                 parts.Add(string.Join(",", verdicts.Select(static v => v.Verdict.Rejected ? "R" : v.Verdict.Digest.ToString("x16"))));
-                for (var i = 1; i < verdicts.Count; i++)
+                for (var i = 0; i < verdicts.Count; i++)
+                for (var j = i + 1; j < verdicts.Count; j++)
                 {
-                    var a = verdicts[0];
-                    var b = verdicts[i];
-                    if (a.Verdict.Rejected != b.Verdict.Rejected || (!a.Verdict.Rejected && a.Verdict.Digest != b.Verdict.Digest))
+                    var a = verdicts[i];
+                    var b = verdicts[j];
+                    // The pruner path also parses the page index, and the row reader stops after the row group's
+                    // rows: each legitimately reads a different part of the file, so only their values are compared.
+                    var lenient = IsLenientPath(a.Path) || IsLenientPath(b.Path);
+                    var verdictsDiffer = a.Verdict.Rejected != b.Verdict.Rejected;
+                    var valuesDiffer = !a.Verdict.Rejected && !b.Verdict.Rejected && a.Verdict.Digest != b.Verdict.Digest;
+                    if ((verdictsDiffer && !lenient) || valuesDiffer)
                     {
                         TwinDisagreements++;
                         summary = string.Join("|", parts);
@@ -89,6 +95,8 @@ public static partial class StructuredPageMutator
         summary = string.Join("|", parts);
         return null;
     }
+
+    static bool IsLenientPath(string path) => path == "RowReaderCore" || path.Contains("[pruner]", StringComparison.Ordinal);
 
     static Verdict? Run(Func<ulong> read)
     {
@@ -129,6 +137,9 @@ public static partial class StructuredPageMutator
                 yield return ($"NestedColumn[{name}]", (g, c) => { using var r = Open(file, opts, pruner); return NestedDigest(r.RowGroups[g], r.Schema.LeafColumns[c]); });
                 continue;
             }
+            // The nested (whole-page) reader also reads flat columns, through other decoders than the batched
+            // flat path: projected to (present, value) it must agree with them.
+            yield return ($"NestedColumn-as-flat[{name}]", (g, c) => { using var r = Open(file, opts, pruner); return NestedAsFlatDigest(r.RowGroups[g], r.Schema.LeafColumns[c]); });
             switch (leaf.PhysicalType)
             {
                 case ParquetPhysicalType.Boolean: foreach (var p in Flat<bool>(name, file, opts, pruner, leaf)) yield return p; break;
@@ -204,6 +215,65 @@ public static partial class StructuredPageMutator
                 hash.Append(value);
             }
         return hash.GetCurrentHashAsUInt64();
+    }
+
+    static ulong NestedAsFlatDigest(RowGroup group, LeafColumn leaf)
+    {
+        var hash = new XxHash64();
+        switch (leaf.PhysicalType)
+        {
+            case ParquetPhysicalType.Boolean: NestedAsFlat<bool>(hash, group, leaf); break;
+            case ParquetPhysicalType.Int32: NestedAsFlat<int>(hash, group, leaf); break;
+            case ParquetPhysicalType.Int64: NestedAsFlat<long>(hash, group, leaf); break;
+            case ParquetPhysicalType.Float: NestedAsFlat<float>(hash, group, leaf); break;
+            case ParquetPhysicalType.Double: NestedAsFlat<double>(hash, group, leaf); break;
+            default:
+                foreach (var buffer in group.NestedColumn<byte>(leaf))
+                {
+                    var values = buffer.Values;
+                    var next = 0;
+                    foreach (var level in buffer.DefinitionLevels)
+                    {
+                        if (level != leaf.MaxDefinitionLevel) { hash.Append([0]); continue; }
+                        var value = values.GetValue(next++);
+                        hash.Append([1]);
+                        hash.Append(BitConverter.GetBytes(value.Length));
+                        hash.Append(value);
+                    }
+                }
+                break;
+        }
+        return hash.GetCurrentHashAsUInt64();
+    }
+
+    static void NestedAsFlat<T>(XxHash64 hash, RowGroup group, LeafColumn leaf) where T : unmanaged
+    {
+        foreach (var buffer in group.NestedColumn<T>(leaf))
+        {
+            var values = buffer.Values.Values;
+            var next = 0;
+            if (leaf.MaxDefinitionLevel == 0)
+            {
+                foreach (var value in values)
+                    AppendValue(hash, (T?)value);
+                continue;
+            }
+            foreach (var level in buffer.DefinitionLevels)
+                AppendValue(hash, level == leaf.MaxDefinitionLevel ? values[next++] : (T?)null);
+        }
+    }
+
+    /// <summary>
+    /// For the reader target: every column of the file through every Plank decode path, each failure isolated per
+    /// column and path. Throws <see cref="ReaderAcceptanceMismatchException"/> when two paths disagree.
+    /// </summary>
+    public static void CheckTwinPaths(byte[] file)
+    {
+        if (file.Length > 256 * 1024 || Environment.GetEnvironmentVariable("PLANK_FUZZ_TWINS") == "0")
+            return;
+        if (TwinDisagreement(file, out _) is { } difference)
+            throw new ReaderAcceptanceMismatchException("Twin read paths disagree",
+                new InvalidDataException("Decoded value mismatch (twin read paths) — " + difference));
     }
 
     static ulong NestedDigest(RowGroup group, LeafColumn leaf)

@@ -101,6 +101,24 @@ public static partial class StructuredPageMutator
             var needed = Math.Max(1, BitWidth(values.Count == 0 ? 0 : values.Max()));
             width = rng.Next(2) == 0 ? current : rng.Next(Math.Max(needed, current == 0 ? 1 : needed), 33);
             if (width == 0) width = 1;
+            // A full dictionary (2^width entries): then any index a decoder reads from the wrong bytes is in range,
+            // so an over-read decodes "valid" indices instead of tripping the dictionary bounds check.
+            if (rng.Next(2) == 0 && pages.FirstOrDefault(static p => p.IsDictionary) is { } dictionary
+                && dictionary.Encoding is 0 or 2 && FixedWidth(leaf) is > 0 and var entry && dictionary.NumValues > 0)
+            {
+                width = Math.Max(needed, BitWidth(dictionary.NumValues - 1L));
+                if (width is 0 or > 12) return null;
+                var size = 1 << width;
+                var extra = size - dictionary.NumValues;
+                if (extra > 0 && dictionary.Body.Length >= entry)
+                {
+                    var filler = new byte[extra * entry];
+                    for (var i = 0; i < extra; i++)
+                        dictionary.Body.AsSpan(0, entry).CopyTo(filler.AsSpan(i * entry));
+                    dictionary.Body = Join(dictionary.Body, filler);
+                    dictionary.Dict!.SetLong(1, I32, size);
+                }
+            }
             start = layout.ValuesStart; end = page.Body.Length; stream = 'v'; widthByte = true;
         }
         else if (target == 1 && layout.Def is { Count: > 0 } def)
