@@ -328,40 +328,25 @@ loads/stores, gathers, pointer derefs, `fixed`, plus InternalGen's generated del
 larger valid buffer throws `PlankOobReadException` / prints `PLANK-OOB` (guard pages cannot see those). Inventory:
 [`notes/unchecked-access-sites.md`](notes/unchecked-access-sites.md).
 
-**No Plank logical-span violation found so far.** Replayed clean (default tier, AVX2): every committed reader seed
-directory (8,603 inputs, 18.6 M checked accesses, 0.03 % unattributable), writer (1,304) and merger (1,271) seeds.
-Positive control: `tools/checked-positive-control.patch` (a +1 read in the boolean bit unpacker, copy only) is
-reported on `pqt-data-alltypes_plain.bin` in the replay driver and FailFasts the SharpFuzz reader target.
-Running: `job-24574813-checked-c1-*` (all tiers on ovh: seeds, 6,000 reader + 3,000 writer mutants, structured page
-mutants, AFL queues; results in `agents/checked/runs/c1/<tier>/*/{summary,oob}.txt|tsv`) and AFL workers
-`cr-chk`/`cw-chk` on the checked targets. AVX-512 is untested (no AVX-512 machine up).
+**The canary (dictionary literal-run group-count overflow, see the oracle agent's entry and
+[`repros/dictionary-literal-group-overflow/`](repros/dictionary-literal-group-overflow/)) is reported as
+`PLANK-OOB` on the AVX2 tiers**, through the real read path (`NestedColumn<long>`, and the reader target since its
+twin paths, fc58c23): `ColumnChunkReader.cs:4073` (INT64 11-bit core) on a width-11 file, `ColumnChunkReader.cs:3911`
+(INT32 small-width core) on the oracle's width-2 repro, where the plain build only shows a later
+`ArgumentOutOfRangeException`. On the SSE and scalar tiers the portable decoders index/slice the span, so the runtime
+throws instead (no unchecked read). Guard pages miss it (the read stays inside the page buffer). Per-tier tables:
+[`Plank.Fuzzing.Checked/Probe/README.md`](../Plank.Fuzzing.Checked/Probe/README.md).
 
-### Guard sweep with exact read buffers (guard agent, 2026-11-28, build `replay-v13`, Plank master 3a6a28a + local #276 fix)
-
-Owner hint: the canary is an out-of-bounds read that does not crash. The earlier guard could not see over-reads past
-a page or section that stay inside the file or a reused buffer, so `-p:PlankGuardArrays=true` now also gives every
-read range its own exact guarded memory: `MemoryReadSource.TryBorrow` returns an exact guarded copy of the borrowed
-range (pages, sections, header probes), the page payload / decompression output, `ColumnReadBuffers` scratch, level
-and int buffers, the header-probe buffer and the statistics builder are re-rented at the exact size instead of reused
-larger, and `new T[n]` for primitives is guarded across `Reading/`, `Compression/`, `BloomFilters/`, `Schema/` (37
-sites; Plank's reading code has no `ArrayPool` / `AllocateUninitializedArray`). Self-test `borrow`: reading one byte
-past a borrowed 5-byte range of an ordinary 100-byte file array faults in both modes.
-
-**No guard fault**, all in end and start mode:
-- every `reader*` seed directory (7,183 inputs, compressed and uncompressed) and 29,991 decoder mutants, in each of
-  the default (AVX2), SSE, scalar and ISA-flip tiers;
-- the AFL reader queues (12,468 inputs, including the campaign's guard worker), default tier;
-- structure-aware page mutants (oracle agent's `StructuredPageMutator`, `structured` mode: pages rewritten
-  uncompressed with a valid envelope, judged by Plank and Arrow): 1,319 seeds x 20 (end) / x 12 (start) in the default
-  tier, x 6 in end mode for SSE, scalar and ISA flip; no `SFINDING` either.
-Not yet run: AVX-512 (queued on kuinox-desktop), start mode of the structured mutants in the non-default tiers.
-
-Triaged along the way: AFL reader inputs on the `PRFS` route where Plank reads row 0 = 0 and Parquet.Net 16777216
-(a statistics binary length stretched by AFL): an independent Thrift decode shows the header still ends at the same
-offset and the page holds `(0, 1, -1, INT_MAX, INT_MIN)`, so Plank is right and Parquet.Net reads one byte late.
-Harness issues fixed on the way (no Plank bug): released guard arrays held by static tables crashed the JIT (now not
-guarded under static constructors), memory from seeds parsed outside a scope (now guarded only inside one), and
-RLIMIT_DATA aborting processes whose native libraries reserve untouched mappings (cap off; guard memory budget instead).
+**No other logical-span violation.** Sweep `runs/c1` (tiers default/AVX2, SSE, scalar; committed seeds, 6,000 reader
+and 3,000 writer mutants, 5 structured page mutants per seed, AFL queues): reader, merger and structured inputs clean
+on every tier (~230k inputs). The writer-queue hits (`RleBitPackingHybridEncoding.cs:466/467/504`,
+`DeltaBinaryPackedEncoding.cs:111`, all with a `ParquetBuffer.cs:29` span) were a **checker** false positive, found
+with the campaign agent: a loop forming one kept derived ref per iteration evicted the buffer's registration from the
+region ring, and the lookup then matched a stale region of an earlier, smaller pooled buffer at the same address.
+Fixed in 1820d1e (own ring for derived refs; regions retired when `ParquetBuffer` returns its allocation): the
+campaign's failing 3,903-input single-process sequence went from 15 violations to 0 and every one of the 95 distinct
+hit inputs replays clean on its tier. AVX-512 is untested (no AVX-512 machine up). Running: `runs/c2` (fc58c23,
+twin-path reader target) and AFL workers `cw-chk`/`cr-chk`/`cr-chk2` on the fixed checked targets.
 
 ## Fuzz-harness defects (fixed)
 
