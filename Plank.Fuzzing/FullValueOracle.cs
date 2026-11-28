@@ -1282,6 +1282,8 @@ public static class FullValueOracle
                 var levels = reader.ReadBatch(values.Length, definitions, repetitions, values, out var valuesRead);
                 if (levels == 0)
                     throw new InvalidDataException("ParquetSharp could not finish reading the column.");
+                if (_def.Count > 16 << 20)
+                    throw new InvalidDataException("Column too large for the oracle (more than 16M level entries).");
                 if (MaxDef == 0 && MaxRep == 0)
                 {
                     for (var i = 0; i < valuesRead; i++)

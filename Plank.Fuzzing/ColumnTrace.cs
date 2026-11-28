@@ -43,8 +43,17 @@ public sealed class ColumnTrace
 
     public int EntryCount => _definitions.Count;
 
+    // Level entries are bounded too: a page claiming 2^31 values decoded by an RLE run would otherwise grow these
+    // lists to gigabytes before the reader notices the missing values (oracle agent, 2026-11-28).
+    const int MaxEntries = 16 << 20;
+
     void Entry(short definition, short repetition)
     {
+        if (_definitions.Count >= MaxEntries)
+        {
+            Overflowed = true;
+            return;
+        }
         _definitions.Add(definition);
         _repetitions.Add(repetition);
     }
@@ -216,7 +225,7 @@ public sealed class ColumnTrace
         var values = new T[1024];
         var definitions = new short[values.Length];
         var repetitions = new short[values.Length];
-        while (reader.HasNext)
+        while (reader.HasNext && !Overflowed)
         {
             var levels = reader.ReadBatch(values.Length, definitions, repetitions, values, out var valuesRead);
             if (levels == 0)

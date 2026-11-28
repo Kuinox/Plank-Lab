@@ -229,7 +229,10 @@ public static partial class StructuredPageMutator
 
     static (List<long> Values, int End)? DecodeHybrid(byte[] b, int start, int end, int width, int count)
     {
-        var values = new List<long>(count);
+        // A (mutated) num_values far beyond the page: nothing to re-encode; decoding it would only exhaust memory.
+        if (count < 0 || count > 1 << 24)
+            return null;
+        var values = new List<long>(Math.Min(count, 1 << 16));
         var p = start;
         var bytesPerValue = (width + 7) / 8;
         while (values.Count < count)
@@ -960,7 +963,7 @@ public static partial class StructuredPageMutator
                 {
                     Directory.CreateDirectory(dumpDirectory);
                     File.WriteAllBytes(Path.Combine(dumpDirectory, "current.parquet"), m.File);
-                    Console.Error.WriteLine($"MUTANT\t{MutantId}\t{m.Mutation.Kind}\t{m.Mutation.Detail}");
+                    Console.Error.WriteLine($"MUTANT\t{MutantId}\t{GC.GetGCMemoryInfo().HeapSizeBytes >> 20}MB committed {GC.GetGCMemoryInfo().TotalCommittedBytes >> 20}MB\t{m.Mutation.Kind}\t{m.Mutation.Detail}");
                 }
                 // PLANK_FUZZ_GUARD: a guard fault kills the process, so the mutant is on disk first (and named on stderr).
                 if (GuardMemory.Enabled)
