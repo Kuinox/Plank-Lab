@@ -37,3 +37,10 @@ Detecting this class needs sub-slice bounds, not memory protection: the checked-
 (generic vs `int` overload, nested vs flat decoder on the same page), and overflow-boundary values in structured
 mutation (group counts near 2^29, 2^32/(8*bitWidth)). The guard work stops here for this class; it still covers
 buffer-level overruns, underruns, use-after-release and the #276 class (managed slot arrays).
+
+## The fuzzer-found mutant
+
+`fuzz/repros/dictionary-literal-group-overflow/reader-input.bin` (oracle's structured mutator, 5f1a014; width-2
+dictionary stream, 268435460 groups): through the reader target it gives the same `ArgumentOutOfRangeException` in
+`DecodeDictionaryLiteralIndexes<T>` with guard off, `end` and `start` (replay-v14). That is the decoder's own span bounds,
+not a guard fault; the guard neither adds nor masks anything on this class.
