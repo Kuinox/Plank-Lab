@@ -35,6 +35,15 @@
         { global::Plank.CheckedAccess.C.RegisterRoot(buffer._data, buffer._length, "ParquetBuffer.cs:133"); return MemoryMarshal.CreateSpan(ref Unsafe.AsRef<T>(buffer._data), count); }
 >>>
 
+# Pool return: the last reference retires every native region inside the allocation, so a later buffer handed the
+# same memory is not checked against the bounds of its previous life (stale entries gave false PLANK-OOB in the
+# writer, RleBitPackingHybridEncoding.cs:466/467, campaign agent 2026-11-28).
+<<<
+        returnAllocation!((nint)header->Allocation);
+===
+        global::Plank.CheckedAccess.C.ReturnAllocation((nint)header->Allocation, header->AllocationByteLength); returnAllocation!((nint)header->Allocation);
+>>>
+
 # Row API fast path: RowReaderCore.GetCurrent<T> returns ref *(batch.Address + _currentBatchOffset) with no bound.
 # The copy carries the batch's element count (CurrentSpan[CurrentIndex..].Length) and checks the offset against it.
 ### RowApi/RowApiColumnReadState.cs

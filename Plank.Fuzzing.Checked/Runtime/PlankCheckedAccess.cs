@@ -64,10 +64,20 @@ public static class PlankChecked
     [ThreadStatic] static int t_ringPos;
     [ThreadStatic] static Region[]? t_hints;
     [ThreadStatic] static int t_hintPos;
+    // Derived refs that are kept (ref locals, refs passed to helpers) live in their own ring: a loop that forms one per
+    // iteration must not evict the explicit registrations (GetReference, fixed, locals) it was derived from. Before
+    // this, the 129th iteration of a loop like PackEightNarrow(ref Unsafe.Add(ref source, i)) evicted
+    // GetReference(literals) and the lookup fell back to a stale native root at the same address.
+    [ThreadStatic] static Region[]? t_derived;
+    [ThreadStatic] static int t_derivedPos;
     static long s_seq;
     // Native (unmovable) roots: ParquetBuffer views and payload areas inside them. Global: a ColumnBuffer is filled on
     // a worker thread and read on another. Exact-key lookups only; the newest registration of an address wins.
     static readonly Dictionary<nuint, Region> s_native = new();
+    // Keys of s_native in order, so a new root can retire every older native entry inside its range: pooled
+    // allocations are reused, and an entry left from an earlier (smaller) buffer at an address inside the new one
+    // would otherwise be matched exactly and reported as a strong violation.
+    static readonly SortedSet<nuint> s_nativeKeys = new();
     static readonly object s_nativeLock = new();
 
     public static readonly bool Enabled = Environment.GetEnvironmentVariable("PLANK_CHECKED") != "0";
@@ -123,7 +133,12 @@ public static class PlankChecked
         }
 
         if (bytes != 0)
+        {
             Supersede(ring, t_hints, lo, lo + bytes);
+            if (t_derived is { } derived)
+                Supersede(derived, null, lo, lo + bytes);
+        }
+
         ref var slot = ref ring[t_ringPos++ & (RingSize - 1)];
         slot.Key = lo;
         slot.Lo = lo;
@@ -136,12 +151,12 @@ public static class PlankChecked
 
     /// <summary>A new view of [lo, hi) retires this thread's older entries overlapping it: memory reused by a pool (or a
     /// stack frame) must not keep the bounds of its previous life.</summary>
-    static void Supersede(Region[] ring, Region[]? hints, nuint lo, nuint hi)
+    static void Supersede(Region[] ring, Region[]? hints, nuint lo, nuint hi, bool retireAll = false)
     {
         for (var i = 0; i < ring.Length; i++)
         {
             ref var r = ref ring[i];
-            if (r.Site is not null && r.Lo < hi && lo < r.Hi && !(r.Lo == lo && r.Hi == hi))
+            if (r.Site is not null && r.Lo < hi && lo < r.Hi && (retireAll || !(r.Lo == lo && r.Hi == hi)))
                 r.Site = null;
         }
 
@@ -150,7 +165,7 @@ public static class PlankChecked
         for (var i = 0; i < hints.Length; i++)
         {
             ref var h = ref hints[i];
-            if (h.Site is not null && h.Lo < hi && lo < h.Hi && !(h.Lo == lo && h.Hi == hi))
+            if (h.Site is not null && h.Lo < hi && lo < h.Hi && (retireAll || !(h.Lo == lo && h.Hi == hi)))
                 h.Site = null;
         }
     }
@@ -161,11 +176,59 @@ public static class PlankChecked
             return;
         if (t_ring is { } ring && bytes != 0)
             Supersede(ring, t_hints, lo, lo + bytes);
+        if (t_derived is { } derived && bytes != 0)
+            Supersede(derived, null, lo, lo + bytes);
         lock (s_nativeLock)
         {
             if (s_native.Count > 1 << 16)
+            {
                 s_native.Clear();
+                s_nativeKeys.Clear();
+            }
+
+            if (bytes != 0)
+            {
+                // An older entry keyed inside [lo, lo + bytes) that reaches past lo + bytes cannot belong to this live
+                // buffer (sub-areas such as the binary payload area are contained in it): it is left from an earlier
+                // allocation at reused memory. Contained entries are kept; RetireNative removes them on pool return.
+                var inside = s_nativeKeys.GetViewBetween(lo, lo + bytes - 1);
+                if (inside.Count > 0)
+                {
+                    foreach (var key in inside.ToArray())
+                    {
+                        if (key != lo && s_native.TryGetValue(key, out var old) && old.Hi > lo + bytes)
+                        {
+                            s_native.Remove(key);
+                            s_nativeKeys.Remove(key);
+                        }
+                    }
+                }
+            }
+
             s_native[lo] = new Region { Key = lo, Lo = lo, Hi = lo + bytes, Epoch = -1, Seq = Interlocked.Increment(ref s_seq), Site = site };
+            s_nativeKeys.Add(lo);
+        }
+    }
+
+    /// <summary>The memory [lo, lo + bytes) went back to its pool: every native entry inside it is dead.</summary>
+    internal static void RetireNative(nuint lo, nuint bytes)
+    {
+        if (lo == 0 || bytes == 0 || !Enabled)
+            return;
+        if (t_ring is { } ring)
+            Supersede(ring, t_hints, lo, lo + bytes, retireAll: true);
+        if (t_derived is { } derived)
+            Supersede(derived, null, lo, lo + bytes, retireAll: true);
+        lock (s_nativeLock)
+        {
+            var inside = s_nativeKeys.GetViewBetween(lo, lo + bytes - 1);
+            if (inside.Count == 0)
+                return;
+            foreach (var key in inside.ToArray())
+            {
+                s_native.Remove(key);
+                s_nativeKeys.Remove(key);
+            }
         }
     }
 
@@ -173,8 +236,8 @@ public static class PlankChecked
     {
         if (keep)
         {
-            var ring = t_ring ??= new Region[RingSize];
-            ref var slot = ref ring[t_ringPos++ & (RingSize - 1)];
+            var ring = t_derived ??= new Region[RingSize];
+            ref var slot = ref ring[t_derivedPos++ & (RingSize - 1)];
             slot = parent;
             slot.Key = key;
             slot.Seq = Interlocked.Increment(ref s_seq);
@@ -215,6 +278,20 @@ public static class PlankChecked
             {
                 region = native;
                 found = true;
+            }
+        }
+
+        var derivedRing = t_derived;
+        if (derivedRing is not null)
+        {
+            for (var i = 0; i < RingSize; i++)
+            {
+                ref var d = ref derivedRing[i];
+                if (d.Key == key && (d.Epoch == epoch || d.Epoch == -1) && d.Site is not null && (!found || d.Seq > region.Seq))
+                {
+                    region = d;
+                    found = true;
+                }
             }
         }
 
@@ -302,6 +379,8 @@ public static class PlankChecked
         if (!found)
         {
             Unknown++;
+            if (Stats)
+                s_unknownSites.AddOrUpdate("native:" + site, 1, static (_, c) => c + 1);
             return;
         }
 
@@ -318,6 +397,8 @@ public static class PlankChecked
         if (!Find(baseAddress, out var region))
         {
             Unknown++;
+            if (Stats)
+                s_unknownSites.AddOrUpdate("form:" + site, 1, static (_, c) => c + 1);
             return;
         }
 
@@ -454,6 +535,10 @@ public static unsafe class C
             PlankChecked.Register(PlankChecked.Addr(ref variable), Size<T>(), site);
         return ref variable;
     }
+
+    /// <summary>ParquetBuffer.Dispose, last reference: the allocation goes back to the pool (hand rewrite).</summary>
+    public static void ReturnAllocation(nint allocation, int allocationByteLength)
+        => PlankChecked.RetireNative((nuint)allocation, (nuint)(uint)allocationByteLength);
 
     // ---- hand-rewritten roots (Plank.Fuzzing.Checked/hand-rewrites.txt) ------------------------------------
     /// <summary>A native buffer's own view: registers [pointer, pointer + length) as the authoritative bound.</summary>

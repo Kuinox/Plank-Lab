@@ -38,6 +38,27 @@ The same `Unsafe`-on-payload pattern (and `Avx2.GatherVector256`) is used by the
 (`DecodeDictionaryLiteralInt32IndexesSmall`) and the INT32 11-bit core; the rewriter checks all of them
 (`sites.tsv`: "checked" reads and "checked (every lane)" gathers), so they are caught the same way.
 
+## Real read path (2026-11-28, second pass)
+
+The same result through the reader itself, not a standalone array. Input: a flat required INT64 column, dictionary
+page of 1100 values (bit width 11), one UNCOMPRESSED data page of 4096 values whose single literal-run header is
+patched from 512 groups to G = 48806447 (literalCount = 390451576, literalCount*11 wraps to 40 -> literalByteCount 5,
+literalCopyLength 4096). Path: `ParquetReader` -> `RowGroup.NestedColumn<long>` -> `TryDecodeNestedPageIntoNative` ->
+`DecodeDictionaryIndexesIntoBuffer<long>` -> `DecodeDictionaryLiteralIndexes<long>` (the flat `Column<long>` route
+is the batched decoder, which rejects the run in `EnsureRleRun`). Files: `agents/checked/canary/canary-oob.bin` and
+the unpatched `canary-valid.bin` (they differ in the 4 header bytes); driver `agents/checked/mkcanary`, mode `nested`.
+
+| tier | canary-oob.bin | canary-valid.bin |
+|---|---|---|
+| default (AVX2) | `PLANK-OOB read of 8 byte(s) at offset 0 of a 5-byte span ... ColumnChunkReader.cs:4073` | 4096 values |
+| no-AVX512 | same `PLANK-OOB` | 4096 values |
+| SSE | `ArgumentOutOfRangeException` | 4096 values |
+| scalar | `IndexOutOfRangeException` | 4096 values |
+
+Guard pages do not catch this file in either mode (the read stays inside the page buffer; agent guard,
+`fuzz/notes/guard-vs-canary-in-buffer-overread.md`). Harness gap: the reader fuzz target reads flat leaves through
+`Column<T>` only, so it never reaches this decoder for this file.
+
 ## Run
 
 ```
