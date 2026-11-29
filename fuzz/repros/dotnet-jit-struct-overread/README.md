@@ -1,4 +1,23 @@
-# .NET JIT: by-value struct copy reads past the struct with HW intrinsics off (not a Plank bug)
+# .NET JIT: by-value struct argument copy reads past the struct (not a Plank bug)
+
+## Minimal repro (2026-11-29)
+
+`Program.cs` is now the minimal form: a 132-byte struct (`[StructLayout(Size = 132)]`) ending exactly at a
+PROT_NONE page, passed by value to a `NoInlining` method, crashes with `AccessViolationException` **with default
+runtime settings** (tier0 and FullOpts). The JIT copies the stack-passed argument with the stack-slot-rounded size:
+`mov ecx, 136; rep movsb` for a 132-byte struct, i.e. it reads 4 bytes past the source.
+
+Measured on .NET 10.0.15, Linux x64 (Xeon E3-1230 v6), structs of N ints (size 4N):
+- default settings: crashes for every size ≡ 4 (mod 8) from 132 bytes up (132, 140, 148, 156 …); smaller sizes are
+  copied with SIMD/GPR moves of the exact size;
+- `DOTNET_EnableHWIntrinsic=0` or `DOTNET_EnableAVX=0`: crashes for every size ≡ 4 (mod 8) from 68 bytes up;
+- sizes that are multiples of 8 never over-read. Not tested on Windows x64 or ARM64.
+
+Impact: read-only over-read of up to 4 bytes into the callee's argument padding (never observed by managed code);
+it only matters when the struct ends at the end of a mapping (native buffers, memory-mapped files, interop memory),
+where it turns into an uncatchable AccessViolation.
+
+## Original finding
 
 Found by the guard-page allocator (`PLANK_FUZZ_GUARD=end`) in the scalar tier: 646 reader seeds died with an
 `AccessViolationException` in `ParquetFileMetadata.SchemaNodeNameUtf8`, which passes a `ParquetSchemaNodeInfo`
