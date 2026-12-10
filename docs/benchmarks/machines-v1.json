@@ -8,27 +8,13 @@
       "environment": {
         "cpu": "AMD Ryzen 9 7900X 12-Core Processor",
         "logicalProcessors": 22,
-        "operatingSystem": "Linux",
+        "operatingSystem": "Linux 7.1.1-2-cachyos x86_64",
         "dotNetVersion": ".NET 10.0.10",
-        "commit": "a6db9461aa813c9a5c2616b12b71ee9ee39b1889; Plank 8fb3348b9a1cfae094844a5d9fec6da89867e1e7"
+        "commit": "87d977628be6caf3ac84949886543a546d97ef91; Plank b8227353fee015efa3b2dcd29c2bca6d4bc4f5f7"
       },
-      "generatedAt": "2026-09-29T23:17:12.113656Z",
+      "generatedAt": "2026-12-10T11:12:00.464890Z",
       "write": "write-ryzen-9-7900x-v1.json",
       "read": "read-ryzen-9-7900x-v1.json"
-    },
-    {
-      "id": "xeon-e3-1230-v6",
-      "label": "Intel Xeon E3-1230 v6",
-      "environment": {
-        "cpu": "Intel(R) Xeon(R) CPU E3-1230 v6 @ 3.50GHz",
-        "logicalProcessors": 6,
-        "operatingSystem": "Linux",
-        "dotNetVersion": ".NET 10.0.10",
-        "commit": "a6db9461aa813c9a5c2616b12b71ee9ee39b1889; Plank 8fb3348b9a1cfae094844a5d9fec6da89867e1e7"
-      },
-      "generatedAt": "2026-09-30T00:03:02.154042Z",
-      "write": "write-xeon-e3-1230-v6-v1.json",
-      "read": "read-xeon-e3-1230-v6-v1.json"
     },
     {
       "id": "xeon-e-2288g",
@@ -36,11 +22,11 @@
       "environment": {
         "cpu": "Intel(R) Xeon(R) E-2288G CPU @ 3.70GHz",
         "logicalProcessors": 14,
-        "operatingSystem": "Linux",
+        "operatingSystem": "Linux 6.1.0-50-amd64 x86_64",
         "dotNetVersion": ".NET 10.0.10",
-        "commit": "a6db9461aa813c9a5c2616b12b71ee9ee39b1889; Plank 8fb3348b9a1cfae094844a5d9fec6da89867e1e7"
+        "commit": "87d977628be6caf3ac84949886543a546d97ef91; Plank b8227353fee015efa3b2dcd29c2bca6d4bc4f5f7"
       },
-      "generatedAt": "2026-09-29T23:46:26.553042Z",
+      "generatedAt": "2026-12-10T11:12:00.746321Z",
       "write": "write-xeon-e-2288g-v1.json",
       "read": "read-xeon-e-2288g-v1.json"
     },
@@ -50,11 +36,11 @@
       "environment": {
         "cpu": "AMD EPYC 9555P 64-Core Processor",
         "logicalProcessors": 7,
-        "operatingSystem": "Linux",
+        "operatingSystem": "Linux 6.8.0-147-generic x86_64",
         "dotNetVersion": ".NET 10.0.10",
-        "commit": "a6db9461aa813c9a5c2616b12b71ee9ee39b1889; Plank 8fb3348b9a1cfae094844a5d9fec6da89867e1e7"
+        "commit": "87d977628be6caf3ac84949886543a546d97ef91; Plank b8227353fee015efa3b2dcd29c2bca6d4bc4f5f7"
       },
-      "generatedAt": "2026-09-29T23:13:00.108654Z",
+      "generatedAt": "2026-12-10T11:12:01.026433Z",
       "write": "write-scaleway-epyc-9555p-compute3-v1.json",
       "read": "read-scaleway-epyc-9555p-compute3-v1.json"
     },
@@ -64,11 +50,11 @@
       "environment": {
         "cpu": "AMD EPYC 7402P 24-Core Processor",
         "logicalProcessors": 7,
-        "operatingSystem": "Linux",
+        "operatingSystem": "Linux 6.8.0-147-generic x86_64",
         "dotNetVersion": ".NET 10.0.10",
-        "commit": "a6db9461aa813c9a5c2616b12b71ee9ee39b1889; Plank 8fb3348b9a1cfae094844a5d9fec6da89867e1e7"
+        "commit": "87d977628be6caf3ac84949886543a546d97ef91; Plank b8227353fee015efa3b2dcd29c2bca6d4bc4f5f7"
       },
-      "generatedAt": "2026-09-30T00:06:08.309007Z",
+      "generatedAt": "2026-12-10T11:12:01.292742Z",
       "write": "write-scaleway-gp1-s-v1.json",
       "read": "read-scaleway-gp1-s-v1.json"
     },
@@ -78,38 +64,13 @@
       "environment": {
         "cpu": "Neoverse-N1",
         "logicalProcessors": 7,
-        "operatingSystem": "Linux",
+        "operatingSystem": "Linux 6.8.0-147-generic aarch64",
         "dotNetVersion": ".NET 10.0.10",
-        "commit": "a6db9461aa813c9a5c2616b12b71ee9ee39b1889; Plank 8fb3348b9a1cfae094844a5d9fec6da89867e1e7"
+        "commit": "87d977628be6caf3ac84949886543a546d97ef91; Plank b8227353fee015efa3b2dcd29c2bca6d4bc4f5f7"
       },
-      "generatedAt": "2026-09-30T00:51:05.001745Z",
+      "generatedAt": "2026-12-10T11:12:01.560666Z",
       "write": "write-scaleway-basic2-a8c-v1.json",
       "read": "read-scaleway-basic2-a8c-v1.json"
-    },
-    {
-      "id": "scaleway-apple-m2-pro",
-      "label": "Apple M2 Pro (10-core)",
-      "environment": {
-        "cpu": "Blizzard-M2-Pro",
-        "logicalProcessors": 6,
-        "operatingSystem": "Linux",
-        "dotNetVersion": ".NET 10.0.10",
-        "commit": "a6db9461aa813c9a5c2616b12b71ee9ee39b1889; Plank 8fb3348b9a1cfae094844a5d9fec6da89867e1e7",
-        "libraries": {
-          "Plank": "local source",
-          "ParquetSharp": "24.0.0",
-          "Parquet.Net": "6.0.3",
-          "BenchmarkDotNet": "0.15.8"
-        },
-        "comparisonSources": {
-          "Plank": "a6db9461aa813c9a5c2616b12b71ee9ee39b1889; Plank 8fb3348b9a1cfae094844a5d9fec6da89867e1e7",
-          "competitors": "f4559d794aa05618ee3c4f690260638ee9d8233b; Plank f43c30482d626dd821cd3c0134c6da794901ec09"
-        },
-        "competitorResultsNote": "Competitor measurements retained from the prior published fleet snapshot; only Plank was rerun."
-      },
-      "generatedAt": "2026-09-30T10:27:33.718964Z",
-      "write": "write-scaleway-apple-m2-pro-v1.json",
-      "read": "read-scaleway-apple-m2-pro-v1.json"
     }
   ]
 }
