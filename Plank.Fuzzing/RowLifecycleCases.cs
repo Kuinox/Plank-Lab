@@ -29,7 +29,7 @@ internal static class RowLifecycleCases
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"RGL1 runs={_runs} rows={_rows} appends={_appends} files={_files} rowGroups={_groups} nestedAppendRuns={_nestedAppends}");
+                $"RGL1 runs={_runs} rows={_rows} appends={_appends} files={_files} rowGroups={_groups} nestedAppendRuns={_nestedAppends} appendRangeRuns={AppendLatestRangeCases.Runs} appendRangeDisagreements={AppendLatestRangeCases.Disagreements}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -58,8 +58,11 @@ internal static class RowLifecycleCases
     {
         _runs++;
         var c = new Cur(data);
-        switch (c.Int(0, 6))
+        switch (c.Int(0, 7))
         {
+            case 6:
+                AppendLatestRangeCases.Execute((min, max) => c.Int(min, max));
+                break;
             case 5:
                 _nestedAppends++;
                 PlankRowApiFuzzTarget.RunNestedAppend(data.Length > 5 ? data[5..] : data);

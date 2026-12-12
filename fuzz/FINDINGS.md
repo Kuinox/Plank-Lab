@@ -25,6 +25,11 @@ on them.
   `NotSupportedException` ("Page type 'IndexPage' ... cannot be decoded") on a valid chunk with an INDEX_PAGE; Plank's
   page scan, its pruned reader (same file, same column) and the physical cursor skip it, as Arrow does.
   Repro: [`repros/logical-reader-index-page/`](repros/logical-reader-index-page/) (165-byte file).
+- **Appending to the latest row group decodes out-of-range values with other exceptions than the reader** (#298
+  sibling): `LatestRowGroupValues` has its own TIME / DATE / TIMESTAMP / unsigned converters without the reader's
+  range checks: ArgumentOutOfRange / Overflow where the reader reports CorruptParquetException (7/7 probed cases);
+  out-of-range TIME(NANOS) values are even accepted and written into the new file (retained raw, never checked).
+  Repro: [`repros/append-latest-out-of-range/`](repros/append-latest-out-of-range/). Low.
 - Minor: a page of 2147479489..2147483647 bytes (legal) is refused with the pool's
   `ArgumentOutOfRangeException: Buffer length must be <= 2147479488 (minimumByteLength)` from the read API instead of
   a `NotSupportedException` like other oversize pages (HCK1, zero-filler pages near Int32.MaxValue; repro case B's cursor line).
