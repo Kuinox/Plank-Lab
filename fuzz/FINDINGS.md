@@ -179,6 +179,15 @@ Sweep results on b822735 are recorded below as they come in.
   rejections; the only faults are the bloom-copy case above (252, all bloom-into-data). Operations accepted on unreadable
   inputs wrote unreadable outputs (29,275; page-content corruption copied raw is the merger's design, range lies are
   the finding above); never a readable output from an unreadable input.
+- **Schema evolution of generated row readers over foreign files (EVF1, 0xDA): values always right; documentation gaps.**
+  120 pyarrow / DuckDB / polars files (fuzz/tools/evolution-foreign.py, sidecar = pyarrow values) x 2 row types x 6
+  policies: 1,440 reads, every outcome as the modelled rules predict (1,351 rejections, 89 accepted reads incl. INT96 ->
+  timestamp, FLBA decimals, INT(32, signed) annotations, required -> optional, missing columns), 125,881 values equal to
+  pyarrow's. Findings (low, docs/API): `AllowRequiredToOptionalAndOptionalToRequired` never allows optional-to-required as
+  documented; `MaterializedTypes = AllowCompatible` has no effect; the physical-change message swaps file and property
+  types. Interop (design): DateTime properties only take TIMESTAMP(MICROS, UTC) (naive / ms / ns timestamps from pyarrow,
+  DuckDB, pandas rejected under every policy) and decimal properties only FLBA (DuckDB/Spark INT32/INT64 decimals
+  rejected). Repro: [`repros/row-evolution-rules-vs-docs/`](repros/row-evolution-rules-vs-docs/).
 - Every other committed repro of an earlier finding replays clean through writer/reader/merger on the normal build, and
   the scale driver's `repro` cases (untruncated statistics, per-row-group retention, TIME(NANOS)) behave as fixed.
 

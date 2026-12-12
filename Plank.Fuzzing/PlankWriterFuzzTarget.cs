@@ -313,6 +313,14 @@ public static class PlankWriterFuzzTarget
             return;
         }
 
+        if (data.Length >= 1 + ForeignEvolutionCases.Magic.Length
+            && data[0] == ForeignEvolutionCases.Marker
+            && data.Slice(1, ForeignEvolutionCases.Magic.Length).SequenceEqual(ForeignEvolutionCases.Magic))
+        {
+            ForeignEvolutionCases.Execute(data[(1 + ForeignEvolutionCases.Magic.Length)..]);
+            return;
+        }
+
         if (data.Length >= 1 + HostileMergeCases.Magic.Length
             && data[0] == HostileMergeCases.Marker
             && data.Slice(1, HostileMergeCases.Magic.Length).SequenceEqual(HostileMergeCases.Magic))
