@@ -158,6 +158,12 @@ Sweep results on b822735 are recorded below as they come in.
   Observation, not Plank: pyarrow skips a row group with min == max == x for `v != x` although NaN rows (excluded from
   min/max by the specification) match; it does the same on files Arrow writes itself (36 occurrences, classified
   ARROW-NE-NAN). Library finding of the route: BYTE_ARRAY DECIMAL + delta encodings (below).
+- **NEW (low-medium): ParquetFileMerger and the appender copy chunk and bloom-filter ranges they do not validate.** On
+  inputs whose metadata lies (MET1: total_compressed_size, data/dictionary page offsets, file_offset, offset-index sizes,
+  bloom offset into the data pages...), which Plank's own reader rejects, copy merge / in-place merge / append complete and
+  write a fresh file that is just as unreadable; a lying bloom offset makes the output publish data-page bytes as its bloom
+  filter. Readable inputs always merged/appended exactly (values, Arrow agreement). Found by MHI1 (0xD3). Repro:
+  [`repros/merger-copies-unvalidated-ranges/`](repros/merger-copies-unvalidated-ranges/).
 - Every other committed repro of an earlier finding replays clean through writer/reader/merger on the normal build, and
   the scale driver's `repro` cases (untruncated statistics, per-row-group retention, TIME(NANOS)) behave as fixed.
 
