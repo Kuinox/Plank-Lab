@@ -158,6 +158,28 @@ internal static class FaultInjectionCases
             Fail($"{poison.Outstanding - leaked} pooled buffers not returned by the fresh writer ({where})");
     }
 
+    internal static long RetryRefused, ResetAccepted;
+
+    /// <summary>
+    /// Retry on the writer that just faulted: more rows + Complete must throw (a faulted writer must not complete a
+    /// file); Reset to a fresh stream may be refused, but if it is accepted the rewritten file must read back exactly.
+    /// </summary>
+    static void RetryAfterFault(Action appendAndComplete, Action<Stream> reset, Action writeAll, Action<byte[]> check)
+    {
+        var accepted = false;
+        try { appendAndComplete(); accepted = true; }
+        catch (Exception e) when (!e.Message.StartsWith("RGL1", StringComparison.Ordinal)) { }
+        if (accepted)
+            Fail("the faulted writer accepted more rows and completed the file");
+        RetryRefused++;
+        var fresh = new MemoryStream();
+        try { reset(fresh); }
+        catch (Exception e) when (!e.Message.StartsWith("RGL1", StringComparison.Ordinal)) { return; }
+        ResetAccepted++;
+        writeAll();
+        check(fresh.ToArray());
+    }
+
     static void Check(byte[] bytes, RowFuzzWide[] rows, RowFuzzDeep[] deep, int writerKind, string where)
     {
         if (writerKind == 3)
@@ -214,6 +236,15 @@ internal static class FaultInjectionCases
                     }
                     writer.Complete();
                 }
+                catch (Exception) when (plan is { Fired: true })
+                {
+                    RetryAfterFault(
+                        () => { writer.Append(rows.AsSpan(0, Math.Min(1, rows.Length))); writer.Complete(); },
+                        fresh => writer.Reset(fresh),
+                        () => { writer.Append(rows); writer.Complete(); },
+                        bytes => Check(bytes, rows, deep, 0, "retry: the faulted writer reset to a fresh stream"));
+                    throw;
+                }
                 finally
                 {
                     writer.Dispose();
@@ -253,6 +284,15 @@ internal static class FaultInjectionCases
                         i += n;
                     }
                     writer.Complete();
+                }
+                catch (Exception) when (plan is { Fired: true })
+                {
+                    RetryAfterFault(
+                        () => { writer.Append(deep.AsSpan(0, Math.Min(1, deep.Length))); writer.Complete(); },
+                        fresh => writer.Reset(fresh),
+                        () => { writer.Append(deep); writer.Complete(); },
+                        bytes => Check(bytes, rows, deep, 3, "retry: the faulted nested writer reset to a fresh stream"));
+                    throw;
                 }
                 finally
                 {
