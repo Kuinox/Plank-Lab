@@ -186,6 +186,17 @@ partitions: clean. Second shard (20 inputs x 8 iterations:
 concurrent writes, 210 concurrent reads, 10 dataset partition files incl. appends): clean. HCK1 now also writes
 split-block bloom filters past 4 GiB (MightContain for every present value, also after merge/append) and runs every
 read path even when one fails: nothing beyond the #292 scan finding.
+Metadata trust, MET1 (0xD0, `MetadataTrustCases.cs`): hand-built valid files (1-3 row groups, REQUIRED + OPTIONAL INT64,
+PLAIN/dictionary pages, optional offset index, column index, bloom filters) with 1-2 lies among 21 kinds (offset-index
+offset/size/first_row_index shifted, swapped, dropped, duplicated, into another chunk or the footer; column-index
+null_pages/min/max/null_counts/boundary/short lists; dictionary/data page offsets, total_compressed_size, num_values,
+file_offset; row-group and file num_rows; bloom offset into data). Every read path (Column<long?>, NestedColumn,
+page-pruned reads, row reader, physical cursor, OpenPages, bloom) must throw CorruptParquetException or return the
+pages' true values. 10,000 inputs / 185k path checks (normal build) and 3,000 / 55k (checked build: 0 PLANK-OOB): every
+offset-index, column-index, num_values, num_rows, file_offset and bloom lie is either rejected cleanly or harmless; the
+two findings above come from chunk-extent lies. Observation (not counted as a finding): a data_page_offset pointing into
+another column's chunk makes the column readers decode that chunk's bytes (Arrow does the same; only a cross-chunk
+overlap check could tell); the raw page cursor likewise reads whatever extent the footer declares.
 Still open: the real AVX-512 run of #300
 (`fuzz/tools/avx512-bss-check.sh`; `agents/delta/campaign/avx512.sh` as a job on kuinox-desktop).
 
