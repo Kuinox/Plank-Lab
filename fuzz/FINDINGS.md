@@ -319,6 +319,8 @@ capacity 1-600), the per-row-group writer over several row groups (#304), the da
 fault-free): every fault surfaced with the injected exception in its chain, no hang, no double return, nothing written to
 the stream after the fault, every fault-free file and every fresh writer on the same pool afterwards read back exactly;
 one library finding, the encoder scratch leak above (counted as `knownEncoderLeaks` unless `PLANK_RGL1_STRICT_FAULTS=1`).
+Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
+throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
 diagnostics, 0 generator crashes or uncompilable output); new route 3 writes Append (#303) batches mixed with GetRow
 into a scratch stream (rows reversed), Resets the completed writer to the real stream and writes them again (#306
