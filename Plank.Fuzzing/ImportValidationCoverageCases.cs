@@ -51,6 +51,10 @@ internal static class ImportValidationCoverageCases
             4 => "Expected a non-negative i32 value no greater than 4294967295 but got -1.",
             _ => null
         };
+        // A mutated fixture that Plank's reader rejects as well is invalid input; any consistent rejection is fine.
+        if (observed?.Message != expected && observed is not null
+            && EmbeddedParquetCheck.RejectedByReader(parquetBytes.ToArray(), out _))
+            return;
         if (expected is null)
         {
             if (caseId is not (0 or 5) || observed is not null)

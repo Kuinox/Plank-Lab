@@ -39,8 +39,15 @@ internal static class BufferWriterCapacityCases
             writer.StartRowGroup().Write(column);
             writer.CloseFile();
         }
+        // Since Plank #279 ParquetWriterOptions.Validate rejects these values up front, naming the option
+        // (before, the internal BufferWriter rejected them with chunkSizeBytes / initialBufferBytes).
         catch (ArgumentOutOfRangeException exception)
-            when (target == 2 || exception.ParamName == (target == 0 ? "chunkSizeBytes" : "initialBufferBytes"))
+            when (exception.ParamName == (target switch
+            {
+                0 => nameof(ParquetWriterOptions.BufferChunkSizeBytes),
+                1 => nameof(ParquetWriterOptions.InitialPageBufferBytes),
+                _ => nameof(ParquetWriterOptions.InitialColumnBufferBytes),
+            }))
         {
             return;
         }

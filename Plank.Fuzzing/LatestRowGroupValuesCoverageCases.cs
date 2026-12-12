@@ -275,6 +275,10 @@ internal static class LatestRowGroupValuesCoverageCases
 
         var layout = controls[0];
         var sourceBytes = controls[1..].ToArray();
+        // The external source comes from the input: a source Plank's reader rejects is invalid input (mutated fixture).
+        // A source it reads fully must append and read back exactly.
+        if (EmbeddedParquetCheck.RejectedByReader(sourceBytes, out _, out var sourceGroups))
+            return;
         var schema = new ParquetSchema([
             ColumnDefinition.RequiredLeaf("x", ParquetPhysicalType.Int32,
                 new ColumnOptions(encodings: ImmutableArray.Create(EncodingKind.Plain)))
@@ -321,15 +325,11 @@ internal static class LatestRowGroupValuesCoverageCases
         using var reader = schema.CreateReader(FullValueOracle.SourceDerivedFrom(appended.ToArray(), sourceBytes));
         if (reader.RowGroups.Count != 2 || reader.RowGroups[0].RowCount != 2 || reader.RowGroups[1].RowCount != 4)
             throw new InvalidOperationException("External replacement-offset append changed row-group shape.");
-        if (layout == 4)
-        {
-            AssertExactReadBack(reader.RowGroups[0].Column<int>(schema.LeafColumns[0]), [20, 21]);
-            AssertExactReadBack(reader.RowGroups[1].Column<int>(schema.LeafColumns[0]), [10, 11, 22, 23]);
-        }
-        else
-        {
-            AssertExactReadBack(reader.RowGroups[0].Column<int>(schema.LeafColumns[0]), [10, 11]);
-            AssertExactReadBack(reader.RowGroups[1].Column<int>(schema.LeafColumns[0]), [20, 21, 22, 23]);
-        }
+        // Expected values: what Plank read from the (possibly mutated) source, not the fixture's literals.
+        if (sourceGroups.Count != 2)
+            return;
+        // Row group 0 is kept, the last row group in metadata order is extended (layout 4 only stores its data first).
+        AssertExactReadBack(reader.RowGroups[0].Column<int>(schema.LeafColumns[0]), sourceGroups[0]);
+        AssertExactReadBack(reader.RowGroups[1].Column<int>(schema.LeafColumns[0]), [.. sourceGroups[1], 22, 23]);
     }
 }

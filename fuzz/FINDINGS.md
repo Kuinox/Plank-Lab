@@ -71,6 +71,18 @@ Sweep results on b822735 are recorded below as they come in.
   gives `PLANK-OOB read of 2 byte(s) at offset 8 of a 8-byte span` (ColumnChunkReader.cs:3951) on the checked build
   (AVX2), `IndexOutOfRangeException` on SSE, and on the normal build the `ArgumentOutOfRangeException` escapes the
   twin-path oracle and aborts the replay process (CRASH). Same fix site as the item above.
+- **NEW (low): a tiny `BufferChunkSizeBytes` makes each column `BufferWriter` reserve `InitialColumnBufferBytes / chunk`
+  segment entries up front** (`BufferWriter.cs:30`): chunk = 1 with the default 40 MiB initial column buffer is a
+  1.34 GB `Segment[]` per dictionary column, for a 20-value file. Untouched, so it only fails under a heap limit
+  (container cap): `OutOfMemoryException` in the checked writer-mutant replay. Very likely the root cause of the
+  `writer-oom-memory-cap` artifact. Repro: [`repros/buffer-chunk-segment-table/`](repros/buffer-chunk-segment-table/).
+- Harness drift fixed after the first sweep pass (expected changes, not library bugs): `BWOV` buffer-capacity route now
+  expects `Validate`'s `ArgumentOutOfRangeException` naming the option (#279); append-comparator cases 14/15 annotate
+  the key as UINT_8/UINT_16 (#281 refuses byte/ushort reads of an unannotated INT32); case 31 (converter key) now
+  appends (#285) and b822735 drops the sorting column for a converter key (conservative, allowed); `IMV1` and the
+  `LGR1` external-source route accept a rejection only when Plank's reader independently rejects the embedded
+  (mutated) file, and `LGR1` compares the append with the values Plank read from the source (a mutated value in the
+  fixture was reported as "Replacement-offset append changed values").
 - Every other committed repro of an earlier finding replays clean through writer/reader/merger on the normal build, and
   the scale driver's `repro` cases (untruncated statistics, per-row-group retention, TIME(NANOS)) behave as fixed.
 

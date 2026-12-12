@@ -2129,9 +2129,11 @@ public static class PlankWriterFuzzTarget
                     incoming[i] = (byte)(retained[^1] + (i + 1) * step * (descending ? -1 : 1));
                 if (breakOrder)
                     incoming[0] = (byte)(retained[^1] + step * (descending ? 1 : -1));
+                // Annotated UINT_8: since Plank #281 a byte read of an unannotated INT32 is refused.
                 var schema = new PlankSchema([
                     PlankColumn.RequiredLeaf("key", ParquetPhysicalType.Int32,
-                        new ColumnOptions(encodings: SingleEncoding(EncodingKind.Plain)))
+                        new ColumnOptions(encodings: SingleEncoding(EncodingKind.Plain)),
+                        new Plank.Schema.LogicalType.Int(8, false))
                 ]);
                 ExerciseAppendSorting(schema, sorting, retained, incoming,
                     static (group, column) => ReadAllBuffers(group.Column<byte>(column)),
@@ -2149,9 +2151,11 @@ public static class PlankWriterFuzzTarget
                     incoming[i] = (ushort)(retained[^1] + (i + 1) * step * (descending ? -1 : 1));
                 if (breakOrder)
                     incoming[0] = (ushort)(retained[^1] + step * (descending ? 1 : -1));
+                // Annotated UINT_16: since Plank #281 a ushort read of an unannotated INT32 is refused.
                 var schema = new PlankSchema([
                     PlankColumn.RequiredLeaf("key", ParquetPhysicalType.Int32,
-                        new ColumnOptions(encodings: SingleEncoding(EncodingKind.Plain)))
+                        new ColumnOptions(encodings: SingleEncoding(EncodingKind.Plain)),
+                        new Plank.Schema.LogicalType.Int(16, false))
                 ]);
                 ExerciseAppendSorting(schema, sorting, retained, incoming,
                     static (group, column) => ReadAllBuffers(group.Column<ushort>(column)),
@@ -2260,20 +2264,13 @@ public static class PlankWriterFuzzTarget
                         new ColumnOptions(encodings: SingleEncoding(EncodingKind.Plain)),
                         converter: new IntBoxConverter())
                 ]);
-                var converterPreempted = false;
-                try
-                {
-                    ExerciseAppendSorting(schema, sorting, retained, incoming,
-                        static (group, column) => ReadAllBuffers(group.Column<IntBox>(column)),
-                        static (expected, actual) => expected.SequenceEqual(actual), expectedSorted: false);
-                }
-                catch (InvalidOperationException exception) when (exception.Message ==
-                    "Column 'key' uses a converter for 'Plank.Fuzzing.IntBox' and cannot be read as 'System.Int32'.")
-                {
-                    converterPreempted = true;
-                }
-                if (!converterPreempted)
-                    throw new InvalidOperationException("The converter append route no longer preempts sorting comparison.");
+                // Appending to a converter column used to fail before the sorting comparison ran
+                // (fuzz/repros/dataset-append-latest-converter); since Plank #285 the retained values are read
+                // through the converter and the append succeeds. b822735 drops the sorting column for a converter key
+                // (it does not compare converter values), which is conservative and allowed: expectedSorted false.
+                ExerciseAppendSorting(schema, sorting, retained, incoming,
+                    static (group, column) => ReadAllBuffers(group.Column<IntBox>(column)),
+                    static (expected, actual) => expected.SequenceEqual(actual), expectedSorted: false);
                 break;
             }
             case 32:
