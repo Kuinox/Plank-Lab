@@ -1,0 +1,284 @@
+using Plank.RowApi;
+using Plank.Writing;
+
+namespace Plank.Fuzzing;
+
+/// <summary>
+/// Route 0xCF "CON1": concurrency at scale. Rows of a rich generated schema (RowFuzzWide: every primitive, unsigned,
+/// ALP, four decimal layouts, converter, Guid, temporal types; RowFuzzWideNullable; RowFuzzDeep: lists, maps, structs)
+/// are written once single-threaded (the reference bytes), then, per iteration, by 2-6 writer threads at once, each a
+/// pipeline writer with RowApiMaxParallelism 1-16, all on ONE shared buffer pool (default or poisoning), through streams
+/// that yield / sleep at random writes, with a jittering onFlush callback, while background tasks keep the thread pool
+/// busy. Every concurrent output must equal the reference byte for byte. 2-6 reader threads then read the reference at
+/// once (row reader WorkerCount 1-16, read-ahead 0/1, same shared pool) and every row must compare equal; the reference
+/// also goes through the Arrow full-value oracle. PLANK_CON1_ITERATIONS (default 2) repeats the concurrent phase.
+/// </summary>
+internal static class ConcurrencyCases
+{
+    internal const byte Marker = 0xCF;
+    internal static ReadOnlySpan<byte> Magic => "CON1"u8;
+
+    static readonly int Iterations = int.TryParse(Environment.GetEnvironmentVariable("PLANK_CON1_ITERATIONS"), out var n) && n > 0 ? n : 2;
+    static long _runs, _writes, _reads, _rows;
+
+    static ConcurrencyCases()
+    {
+        if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
+                $"CON1 runs={_runs} concurrentWrites={_writes} concurrentReads={_reads} rows={_rows}");
+    }
+
+    static void Fail(string message) => throw new InvalidOperationException("CON1: " + message);
+
+    /// <summary>A stream that yields or sleeps at random writes, so pipeline workers interleave differently.</summary>
+    sealed class JitterStream(int seed) : MemoryStream
+    {
+        readonly Random _random = new(seed);
+        public override void Write(ReadOnlySpan<byte> buffer) { Jitter(); base.Write(buffer); }
+        public override void Write(byte[] buffer, int offset, int count) { Jitter(); base.Write(buffer, offset, count); }
+        void Jitter()
+        {
+            int r;
+            lock (_random) r = _random.Next(16);
+            if (r == 0) Thread.Sleep(1);
+            else if (r < 4) Thread.Yield();
+        }
+    }
+
+    sealed class Schema<TRow>
+    {
+        public required string Name;
+        public required Func<int, TRow> Generate;
+        public required Func<Stream, ParquetWriterOptions, Action<int>?, IDisposable> CreateWriter;
+        public required Action<IDisposable, TRow> WriteRow;
+        public required Action<IDisposable, TRow[]> Append;
+        public required Action<IDisposable> Complete;
+        public required Func<byte[], RowReaderOptions, List<TRow>, string?> ReadAndCompare;
+    }
+
+    internal static void Execute(ReadOnlySpan<byte> data)
+    {
+        _runs++;
+        var cursor = new PlankRowApiFuzzTarget.Cursor(data);
+        var kind = cursor.NextInt(0, 3);
+        var count = cursor.NextInt(0, 4) switch { 0 => cursor.NextInt(0, 50), 1 => cursor.NextInt(50, 2000), _ => cursor.NextInt(2000, 20000) };
+        var writers = cursor.NextInt(2, 7);
+        var readers = cursor.NextInt(2, 7);
+        var capacity = cursor.NextInt(0, 3) switch { 0 => cursor.NextInt(1, 8), 1 => cursor.NextInt(8, 300), _ => 1024 };
+        var target = (ulong)(cursor.NextInt(0, 3) switch { 0 => cursor.NextInt(1, 4096), 1 => cursor.NextInt(4096, 1 << 20), _ => 64 << 20 });
+        var usePoison = cursor.NextInt(0, 2) == 0;
+        var useAppend = cursor.NextInt(0, 2) == 0;
+        var pressure = cursor.NextInt(0, 2) == 0;
+        var seed = cursor.NextInt32();
+        var settings = $"count={count} writers={writers} readers={readers} capacity={capacity} target={target} poison={usePoison} append={useAppend} pressure={pressure}";
+        switch (kind)
+        {
+            case 0:
+            {
+                var c = cursor;
+                var rows = new RowFuzzWide[count];
+                for (var i = 0; i < count; i++) rows[i] = RowFuzzWideOps.Generate(ref c, i);
+                Run(new Schema<RowFuzzWide>
+                {
+                    Name = "wide",
+                    Generate = i => rows[i],
+                    CreateWriter = (s, o, f) => RowFuzzWide.CreateRowWriter(s, f, o),
+                    WriteRow = (w, v) => RowFuzzWideOps.Set(((RowFuzzWide.PipelineWriter)w).GetRow(), v),
+                    Append = (w, v) => ((RowFuzzWide.PipelineWriter)w).Append(v),
+                    Complete = w => ((RowFuzzWide.PipelineWriter)w).Complete(),
+                    ReadAndCompare = (bytes, options, want) =>
+                    {
+                        using var reader = RowFuzzWide.CreateRowReader(new MemoryStream(bytes, writable: false), options: options);
+                        var i = 0;
+                        while (reader.MoveNext())
+                        {
+                            if (i >= want.Count) return $"extra row {i}";
+                            if (RowFuzzWideOps.Compare(reader.Current, want[i], (1 << RowFuzzWideOps.ColumnCount) - 1) is { } bad) return $"row {i} {bad}";
+                            i++;
+                        }
+                        return i == want.Count ? null : $"{i} rows, {want.Count} written";
+                    },
+                }, rows, capacity, target, writers, readers, usePoison, useAppend, pressure, seed, settings);
+                break;
+            }
+            case 1:
+            {
+                var c = cursor;
+                var rows = new RowFuzzWideNullable[count];
+                for (var i = 0; i < count; i++) rows[i] = RowFuzzWideNullableOps.Generate(ref c, i);
+                Run(new Schema<RowFuzzWideNullable>
+                {
+                    Name = "wide-nullable",
+                    Generate = i => rows[i],
+                    CreateWriter = (s, o, f) => RowFuzzWideNullable.CreateRowWriter(s, f, o),
+                    WriteRow = (w, v) => RowFuzzWideNullableOps.Set(((RowFuzzWideNullable.PipelineWriter)w).GetRow(), v),
+                    Append = (w, v) => ((RowFuzzWideNullable.PipelineWriter)w).Append(v),
+                    Complete = w => ((RowFuzzWideNullable.PipelineWriter)w).Complete(),
+                    ReadAndCompare = (bytes, options, want) =>
+                    {
+                        using var reader = RowFuzzWideNullable.CreateRowReader(new MemoryStream(bytes, writable: false), options: options);
+                        var i = 0;
+                        while (reader.MoveNext())
+                        {
+                            if (i >= want.Count) return $"extra row {i}";
+                            if (RowFuzzWideNullableOps.Compare(reader.Current, want[i], (1 << RowFuzzWideNullableOps.ColumnCount) - 1) is { } bad) return $"row {i} {bad}";
+                            i++;
+                        }
+                        return i == want.Count ? null : $"{i} rows, {want.Count} written";
+                    },
+                }, rows, capacity, target, writers, readers, usePoison, useAppend, pressure, seed, settings);
+                break;
+            }
+            default:
+            {
+                var c = cursor;
+                var rows = new RowFuzzDeep[Math.Min(count, 3000)];
+                for (var i = 0; i < rows.Length; i++) rows[i] = RowFuzzDeepOps.Generate(ref c, i);
+                Run(new Schema<RowFuzzDeep>
+                {
+                    Name = "deep",
+                    Generate = i => rows[i],
+                    CreateWriter = (s, o, f) => RowFuzzDeep.CreateRowWriter(s, f, o),
+                    WriteRow = (w, v) => RowFuzzDeepOps.Set(((RowFuzzDeep.PipelineWriter)w).GetRow(), v),
+                    Append = (w, v) => ((RowFuzzDeep.PipelineWriter)w).Append(v),
+                    Complete = w => ((RowFuzzDeep.PipelineWriter)w).Complete(),
+                    ReadAndCompare = (bytes, options, want) =>
+                    {
+                        using var reader = RowFuzzDeep.CreateRowReader(new MemoryStream(bytes, writable: false), options: options);
+                        var i = 0;
+                        while (reader.MoveNext())
+                        {
+                            if (i >= want.Count) return $"extra row {i}";
+                            if (RowFuzzDeepOps.Compare(reader.Current, want[i], (1 << RowFuzzDeepOps.ColumnCount) - 1) is { } bad) return $"row {i} {bad}";
+                            i++;
+                        }
+                        return i == want.Count ? null : $"{i} rows, {want.Count} written";
+                    },
+                }, rows, capacity, target, writers, readers, usePoison, useAppend, pressure, seed, settings);
+                break;
+            }
+        }
+    }
+
+    static byte[] WriteOnce<TRow>(Schema<TRow> schema, TRow[] rows, ParquetWriterOptions options, Stream stream, bool append, Random random,
+        Action<int>? onFlush)
+    {
+        var writer = schema.CreateWriter(stream, options, onFlush);
+        try
+        {
+            var i = 0;
+            while (i < rows.Length)
+            {
+                if (append && random.Next(2) == 0)
+                {
+                    var n = Math.Min(rows.Length - i, random.Next(1, 600));
+                    schema.Append(writer, rows[i..(i + n)]);
+                    i += n;
+                }
+                else
+                    schema.WriteRow(writer, rows[i++]);
+            }
+            schema.Complete(writer);
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+        return ((MemoryStream)stream).ToArray();
+    }
+
+    static void Run<TRow>(Schema<TRow> schema, TRow[] rows, int capacity, ulong target, int writers, int readers,
+        bool usePoison, bool useAppend, bool pressure, int seed, string settings)
+    {
+        _rows += rows.Length;
+        var where = $"{schema.Name} {settings}";
+        ParquetWriterOptions Options(uint parallelism, IParquetBufferPool pool) => new()
+        {
+            RowApiInitialRowCapacity = capacity,
+            TargetRowGroupSizeBytes = target,
+            RowApiMaxParallelism = parallelism,
+            BufferPool = pool,
+        };
+        byte[] reference;
+        try
+        {
+            reference = WriteOnce(schema, rows, Options(1, DefaultParquetBufferPool.Shared), new MemoryStream(), false, new Random(seed), null);
+        }
+        catch (Exception e) when (!e.Message.StartsWith("CON1", StringComparison.Ordinal))
+        {
+            Fail($"single-threaded writer threw {e.GetType().Name}: {e.Message} ({where})");
+            return;
+        }
+        FullValueOracle.VerifyWritten(reference);
+        var wantRows = rows.ToList();
+        if (schema.ReadAndCompare(reference, new RowReaderOptions { Execution = new ParquetExecutionOptions { WorkerCount = 1 } }, wantRows) is { } refProblem)
+            Fail($"reference read back: {refProblem} ({where})");
+
+        for (var iteration = 0; iteration < Iterations; iteration++)
+        {
+            using var poison = usePoison ? new LifetimeSurfaceCases.PoisonPool() : null;
+            IParquetBufferPool pool = poison is null ? DefaultParquetBufferPool.Shared : poison;
+            using var stop = new CancellationTokenSource();
+            var burners = pressure
+                ? Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+                {
+                    while (!stop.IsCancellationRequested) Thread.SpinWait(2000);
+                })).ToArray()
+                : [];
+            var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var threads = new List<Thread>();
+            for (var w = 0; w < writers; w++)
+            {
+                var index = w;
+                threads.Add(new Thread(() =>
+                {
+                    try
+                    {
+                        var random = new Random(seed ^ (iteration * 131 + index));
+                        var parallelism = (uint)random.Next(1, 17);
+                        var flushed = 0L;
+                        var bytes = WriteOnce(schema, rows, Options(parallelism, pool), new JitterStream(seed + index), useAppend, random,
+                            n => { Interlocked.Add(ref flushed, n); if (random.Next(8) == 0) Thread.Yield(); });
+                        Interlocked.Increment(ref _writes);
+                        if (!bytes.AsSpan().SequenceEqual(reference))
+                            failures.Enqueue($"writer {index} (parallelism {parallelism}) produced {bytes.Length} bytes that differ from the single-threaded {reference.Length}");
+                        else if (Interlocked.Read(ref flushed) != rows.Length)
+                            failures.Enqueue($"writer {index} onFlush reported {flushed} rows, {rows.Length} written");
+                    }
+                    catch (Exception e) { failures.Enqueue($"writer {index} threw {e.GetType().Name}: {e.Message}"); }
+                }));
+            }
+            for (var r = 0; r < readers; r++)
+            {
+                var index = r;
+                threads.Add(new Thread(() =>
+                {
+                    try
+                    {
+                        var random = new Random(seed ^ (iteration * 977 + index));
+                        var options = new RowReaderOptions
+                        {
+                            BufferPool = pool,
+                            MaxReadAheadRowGroups = random.Next(0, 2),
+                            Execution = new ParquetExecutionOptions { WorkerCount = random.Next(1, 17) },
+                        };
+                        if (schema.ReadAndCompare(reference, options, wantRows) is { } problem)
+                            failures.Enqueue($"reader {index} (workers {options.Execution.WorkerCount}, read-ahead {options.MaxReadAheadRowGroups}): {problem}");
+                        Interlocked.Increment(ref _reads);
+                    }
+                    catch (Exception e) { failures.Enqueue($"reader {index} threw {e.GetType().Name}: {e.Message}"); }
+                }));
+            }
+            foreach (var t in threads) t.Start();
+            foreach (var t in threads)
+                if (!t.Join(TimeSpan.FromMinutes(5)))
+                    failures.Enqueue("a writer/reader thread did not finish within 5 minutes (deadlock?)");
+            stop.Cancel();
+            Task.WaitAll(burners);
+            if (!failures.IsEmpty)
+                Fail($"iteration {iteration}: {string.Join(" | ", failures.Take(4))} ({where})");
+            if (poison is not null && poison.Outstanding != 0)
+                Fail($"iteration {iteration}: {poison.Outstanding} pooled buffers not returned ({where})");
+        }
+    }
+}
