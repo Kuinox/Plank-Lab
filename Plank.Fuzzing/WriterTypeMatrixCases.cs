@@ -540,9 +540,11 @@ internal static class WriterTypeMatrixCases
             EncodingKind.PlainDictionary, EncodingKind.RleDictionary);
         var rows = c.Pick(1, 5, 33, 255, 256, 257, 258, 1000, 5000);
         var repetition = optional ? ParquetRepetition.Optional : ParquetRepetition.Required;
+        var narrowAnnotated = c.Int(0, 3) != 0;
         var definition = ColumnDefinition.Leaf("narrow", ParquetPhysicalType.Int32,
-            Opts(repetition, encoding), c.Int(0, 3) == 0 ? null : new LogicalType.Int((byte)(wide ? 16 : 8), false), Strategy(c));
+            Opts(repetition, encoding), narrowAnnotated ? new LogicalType.Int((byte)(wide ? 16 : 8), false) : null, Strategy(c));
         var schema = new PlankSchema([definition]);
+        var nleaf = schema.LeafColumns[0];
         var what = $"narrow {(wide ? "u16" : "u8")} {encoding} optional={optional} rows={rows}";
         var mode = c.Int(0, 3); // random / ascending / few distinct
         var start = c.Int(0, 65536);
@@ -561,14 +563,14 @@ internal static class WriterTypeMatrixCases
                 {
                     var v = new ushort?[rows];
                     for (var i = 0; i < rows; i++) v[i] = c.Int(0, 5) == 0 ? null : (ushort)Next(i);
-                    RoundTrip(what, schema, p, v, g => Target.ReadAllBuffers(g.Column<ushort?>(schema.LeafColumns[0])),
+                    RoundTrip(what, schema, p, v, UnsignedRead<ushort?>(nleaf, narrowAnnotated, what, g => Target.ReadAllBuffers(g.Column<int?>(nleaf)).Select(static v => v is { } x ? unchecked((ushort?)x) : null).ToArray()),
                         static (a, b) => a == b, c);
                 }
                 else
                 {
                     var v = new ushort[rows];
                     for (var i = 0; i < rows; i++) v[i] = (ushort)Next(i);
-                    RoundTrip(what, schema, p, v, g => Target.ReadAllBuffers(g.Column<ushort>(schema.LeafColumns[0])),
+                    RoundTrip(what, schema, p, v, UnsignedRead<ushort>(nleaf, narrowAnnotated, what, g => Target.ReadAllBuffers(g.Column<int>(nleaf)).Select(static v => unchecked((ushort)v)).ToArray()),
                         static (a, b) => a == b, c);
                 }
             }
@@ -576,14 +578,14 @@ internal static class WriterTypeMatrixCases
             {
                 var v = new byte?[rows];
                 for (var i = 0; i < rows; i++) v[i] = c.Int(0, 5) == 0 ? null : (byte)Next(i);
-                RoundTrip(what, schema, p, v, g => Target.ReadAllBuffers(g.Column<byte?>(schema.LeafColumns[0])),
+                RoundTrip(what, schema, p, v, UnsignedRead<byte?>(nleaf, narrowAnnotated, what, g => Target.ReadAllBuffers(g.Column<int?>(nleaf)).Select(static v => v is { } x ? unchecked((byte?)x) : null).ToArray()),
                     static (a, b) => a == b, c);
             }
             else
             {
                 var v = new byte[rows];
                 for (var i = 0; i < rows; i++) v[i] = (byte)Next(i);
-                RoundTrip(what, schema, p, v, g => Target.ReadAllBuffers(g.Column<byte>(schema.LeafColumns[0])),
+                RoundTrip(what, schema, p, v, UnsignedRead<byte>(nleaf, narrowAnnotated, what, g => Target.ReadAllBuffers(g.Column<int>(nleaf)).Select(static v => unchecked((byte)v)).ToArray()),
                     static (a, b) => a == b, c);
             }
         }
@@ -897,6 +899,25 @@ internal static class WriterTypeMatrixCases
             _ => Equals(expected, actual)
         };
 
+    // Since Plank #281 a byte/ushort/uint/ulong read of a column without a narrow-enough unsigned 'Int' annotation is
+    // refused. Such columns are read back through the physical signed type (converted bit for bit) and the unsigned
+    // read must be refused with that InvalidOperationException.
+    static Func<RowGroup, T[]> UnsignedRead<T>(LeafColumn leaf, bool annotated, string what, Func<RowGroup, T[]> physical)
+        => annotated
+            ? g => Target.ReadAllBuffers(g.Column<T>(leaf))
+            : g =>
+            {
+                try
+                {
+                    _ = Target.ReadAllBuffers(g.Column<T>(leaf));
+                }
+                catch (InvalidOperationException e) when (e.Message.Contains("narrower unsigned 'Int'", StringComparison.Ordinal))
+                {
+                    return physical(g);
+                }
+                throw new InvalidOperationException($"{what}: {typeof(T)} read of a column without an unsigned annotation was not refused (Plank #281 regression).");
+            };
+
     // ---- unsigned integers -------------------------------------------------------------------------------
 
     static void Unsigned(Cur c, Params p)
@@ -926,9 +947,16 @@ internal static class WriterTypeMatrixCases
                 : is64 ? raw << c.Int(0, 2) : (raw >> 32 << c.Int(0, 2)) & uint.MaxValue;
         }
 
+        var leaf = schema.LeafColumns[0];
         void Go<T>(T[] values)
-            => RoundTrip(what, schema, p, values, g => Target.ReadAllBuffers(g.Column<T>(schema.LeafColumns[0])),
-                static (a, b) => EqualityComparer<T>.Default.Equals(a, b), c, bloomOn);
+        {
+            Func<RowGroup, T[]> read = g => Target.ReadAllBuffers(g.Column<T>(leaf));
+            if (typeof(T) == typeof(uint)) read = UnsignedRead<T>(leaf, annotated, what, g => (T[])(object)Target.ReadAllBuffers(g.Column<int>(leaf)).Select(static v => unchecked((uint)v)).ToArray());
+            else if (typeof(T) == typeof(uint?)) read = UnsignedRead<T>(leaf, annotated, what, g => (T[])(object)Target.ReadAllBuffers(g.Column<int?>(leaf)).Select(static v => v is { } x ? unchecked((uint?)x) : null).ToArray());
+            else if (typeof(T) == typeof(ulong)) read = UnsignedRead<T>(leaf, annotated, what, g => (T[])(object)Target.ReadAllBuffers(g.Column<long>(leaf)).Select(static v => unchecked((ulong)v)).ToArray());
+            else if (typeof(T) == typeof(ulong?)) read = UnsignedRead<T>(leaf, annotated, what, g => (T[])(object)Target.ReadAllBuffers(g.Column<long?>(leaf)).Select(static v => v is { } x ? unchecked((ulong?)x) : null).ToArray());
+            RoundTrip(what, schema, p, values, read, static (a, b) => EqualityComparer<T>.Default.Equals(a, b), c, bloomOn);
+        }
 
         ulong Draw() => pool[c.Int(0, pool.Length)];
         bool Null() => c.Int(0, 5) == 0;

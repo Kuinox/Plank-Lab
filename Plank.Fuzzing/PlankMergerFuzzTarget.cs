@@ -277,8 +277,18 @@ public static class PlankMergerFuzzTarget
         var schema = new ParquetSchema([ColumnDefinition.Leaf("value", ParquetPhysicalType.Int32,
             new ColumnOptions(ParquetRepetition.Required, encodings: ImmutableArray.Create(EncodingKind.Plain)))]);
         using var destination = new MemoryReadWriteSource();
-        var merger = schema.CreateMerger(new MemoryReadSource(sourceFile), destination,
-            new ParquetMergeOptions { PreserveFirstFileMetadata = true });
+        ParquetFileMerger merger;
+        try
+        {
+            merger = schema.CreateMerger(new MemoryReadSource(sourceFile), destination,
+                new ParquetMergeOptions { PreserveFirstFileMetadata = true });
+        }
+        catch (CorruptParquetException error) when (error.Message.Contains("outside the source data section", StringComparison.Ordinal))
+        {
+            // A mutated footer whose chunk range overlaps the footer: the reader reads the pages it declares, the merger
+            // (which copies the declared byte range) must refuse. Invalid input, not a merger finding.
+            return;
+        }
         if (merger.SourceFileCount != 1 || merger.RowGroupCount != 1 || merger.RowCount != expected.Count)
             throw new MergeException("No-statistics import changed the merger source counters.");
         merger.CloseFile();
