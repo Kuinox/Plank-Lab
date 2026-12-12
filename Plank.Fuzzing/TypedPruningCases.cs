@@ -502,6 +502,15 @@ internal static class TypedPruningCases
         }
         if (total != expected.Count)
             throw new PtyException($"{what}: read {total} rows, wrote {expected.Count}.");
+        for (var g = 0; g < reader.RowGroups.Count; g++)
+        {
+            var nested = ReadPhysicalNested(reader.RowGroups[g], leaf);
+            if (nested.Length != plain[g].Length)
+                throw new PtyException($"{what}: row group {g}: NestedColumn returned {nested.Length} rows, Column {plain[g].Length}.");
+            for (var r = 0; r < nested.Length; r++)
+                if (!(nested[r] is null ? plain[g][r] is null : plain[g][r] is { } x && x.AsSpan().SequenceEqual(nested[r])))
+                    throw new PtyException($"{what}: row group {g} row {r}: NestedColumn {Show(order, nested[r])} != Column {Show(order, plain[g][r])}.");
+        }
 
         // Typed Bloom overloads and the span overload: never false-negative for a value present in the row group.
         var offset = 0;
@@ -598,9 +607,11 @@ internal static class TypedPruningCases
             };
             using var pruned = new ParquetReader();
             pruned.Reset(new MemoryReadSource(file), pruner);
+            var viaNested = c.Bool();
             for (var g = 0; g < pruned.RowGroups.Count; g++)
             {
-                var got = ReadPhysical(pruned.RowGroups[g], pruned.Schema.LeafColumns[0]);
+                var got = viaNested ? ReadPhysicalNested(pruned.RowGroups[g], pruned.Schema.LeafColumns[0])
+                    : ReadPhysical(pruned.RowGroups[g], pruned.Schema.LeafColumns[0]);
                 var want = plain[g].Count(v => Matches(probe, order, physical, v));
                 var have = got.Count(v => Matches(probe, order, physical, v));
                 _rowsMatched += want;
@@ -615,7 +626,7 @@ internal static class TypedPruningCases
                                 throw new PtyException($"{label}: row group {g} page {d.Ordinal} (rows {f}..{f + n}) was skipped on its statistics ({d.Stats}) but row {r} = {Show(order, plain[g][r])} matches.");
                 }
                 if (have != want)
-                    throw new PtyException($"{label}: row group {g}: the pruned scan returned {have} matching rows, the unpruned scan {want} (pages: {string.Join("; ", groupDecisions.Select(static d => $"#{d.Ordinal} {(d.Kept ? "kept" : "skipped")} {d.Stats}"))}).");
+                    throw new PtyException($"{label}: row group {g}: the pruned {(viaNested ? "NestedColumn" : "Column")} scan returned {have} matching rows, the unpruned scan {want} (pages: {string.Join("; ", groupDecisions.Select(static d => $"#{d.Ordinal} {(d.Kept ? "kept" : "skipped")} {d.Stats}"))}).");
             }
         }
     }
@@ -762,6 +773,51 @@ internal static class TypedPruningCases
             }
         }
         return null;
+    }
+
+    /// <summary>The same rows through the whole-page (nested) decoders: NestedColumn&lt;T&gt; on the flat column.</summary>
+    static byte[]?[] ReadPhysicalNested(RowGroup group, LeafColumn leaf)
+    {
+        var list = new List<byte[]?>();
+        var maxDef = leaf.MaxDefinitionLevel;
+        void Rows<TV>(ReadOnlySpan<TV> values, ReadOnlySpan<int> defs, Func<TV, byte[]> encode)
+        {
+            if (defs.IsEmpty || maxDef == 0)
+            {
+                foreach (var v in values) list.Add(encode(v));
+                return;
+            }
+            var k = 0;
+            foreach (var d in defs)
+                list.Add(d == maxDef ? encode(values[k++]) : null);
+        }
+        switch (leaf.PhysicalType)
+        {
+            case ParquetPhysicalType.Boolean:
+                foreach (var b in group.NestedColumn<bool>(leaf)) Rows(b.Values.Values, b.DefinitionLevels, static x => [(byte)(x ? 1 : 0)]);
+                break;
+            case ParquetPhysicalType.Int32:
+                foreach (var b in group.NestedColumn<int>(leaf)) Rows(b.Values.Values, b.DefinitionLevels, static x => { var r = new byte[4]; BinaryPrimitives.WriteInt32LittleEndian(r, x); return r; });
+                break;
+            case ParquetPhysicalType.Int64:
+                foreach (var b in group.NestedColumn<long>(leaf)) Rows(b.Values.Values, b.DefinitionLevels, static x => { var r = new byte[8]; BinaryPrimitives.WriteInt64LittleEndian(r, x); return r; });
+                break;
+            case ParquetPhysicalType.Float:
+                foreach (var b in group.NestedColumn<float>(leaf)) Rows(b.Values.Values, b.DefinitionLevels, F);
+                break;
+            case ParquetPhysicalType.Double:
+                foreach (var b in group.NestedColumn<double>(leaf)) Rows(b.Values.Values, b.DefinitionLevels, D);
+                break;
+            default:
+                foreach (var b in group.NestedColumn<byte>(leaf))
+                {
+                    var values = new byte[b.Values.Count][];
+                    for (var i = 0; i < values.Length; i++) values[i] = b.Values.GetValue(i).ToArray();
+                    Rows<byte[]>(values, b.DefinitionLevels, static x => x);
+                }
+                break;
+        }
+        return list.ToArray();
     }
 
     /// <summary>Every row of the column chunk as its plain-encoded physical bytes (null for a null).</summary>
