@@ -50,7 +50,11 @@ internal static class SplitAlpCases
     static void Fail(string message) => throw new InvalidOperationException("BSA1: " + message);
 
     static ColumnOptions Bss => new(encodings: [EncodingKind.ByteStreamSplit]);
-    static ColumnOptions Alp => new(encodings: [EncodingKind.Alp]);
+    // PLANK_BSA1_BSS_ONLY=1 writes the ALP columns with BYTE_STREAM_SPLIT too, so Arrow can judge every column
+    // (seeds for the structured page mutator, whose baseline must be accepted by both readers).
+    static ColumnOptions Alp => Environment.GetEnvironmentVariable("PLANK_BSA1_BSS_ONLY") == "1"
+        ? Bss
+        : new(encodings: [EncodingKind.Alp]);
 
     static readonly PlankSchema Schema = new([
         ColumnDefinition.RequiredLeaf("i64", ParquetPhysicalType.Int64, Bss),
@@ -192,6 +196,9 @@ internal static class SplitAlpCases
         }
 
         var bytes = FullValueOracle.Checked(stream.ToArray());
+        // PLANK_BSA1_DUMP=<dir>: keep the written files as seeds for the structured page mutator / reader target.
+        if (Environment.GetEnvironmentVariable("PLANK_BSA1_DUMP") is { Length: > 0 } dump)
+            File.WriteAllBytes(Path.Combine(dump, $"bsa1-{Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(bytes))[..12]}.parquet"), bytes);
         using var reader = Schema.CreateReader(new MemoryStream(bytes, writable: false));
         if (reader.RowGroups.Count != groups)
             Fail($"{reader.RowGroups.Count} row groups read, {groups} written ({where})");

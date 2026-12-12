@@ -86,6 +86,21 @@ Sweep results on b822735 are recorded below as they come in.
 - Every other committed repro of an earlier finding replays clean through writer/reader/merger on the normal build, and
   the scale driver's `repro` cases (untruncated statistics, per-row-group retention, TIME(NANOS)) behave as fixed.
 
+### Round 2 coverage of the changed code (delta)
+
+Changed lines 3a6a28a..b822735 in `Plank/` (689 lines, 29 files; `fuzz/tools/changed-line-coverage.py` over
+coverlet reports of the committed seeds, writer + reader targets): **237/345 coverable lines (68.7%) before, 263/345
+(76.2%) with the new routes**. What stays uncovered: the AVX-512 body of the 64-bit BSS decoder (#300; ovh has no
+AVX-512 and Intel SDE hangs the .NET runtime in this container; the body is SSE2-only, so BSA1 runs a verbatim
+generated copy, `BssMirror.g.cs`, of every tier against the scalar one), and error branches (corrupt-input checks of
+#293/#297, option validation of #279, default-handle guards of #280, unreachable early returns).
+New routes, all clean on b822735 apart from the findings above: **HCK1** 0xCB (huge chunks, #292), **RGL1** 0xCC
+(Append / partial rows / Reset vs row-by-row bytes, recycled-slot zeroing with a positive control, row-group
+SerializedColumn reuse across groups/files/threads incl. nested, poisoning pool; #303/#304/#306), **BSA1** 0xCE
+(BSS/ALP round trips over drawn lengths, nulls, pages, bit widths, exceptions; three read APIs + Arrow; #300/#301).
+The structured page mutator over 30 BSA1 BSS files (`PLANK_BSA1_BSS_ONLY=1 PLANK_BSA1_DUMP=<dir>`): 4,644 mutants,
+0 findings.
+
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
 
 - **Dictionary literal-run group count overflows in `ColumnChunkReader.DecodeDictionaryIndexesIntoBuffer<T>`** (the
