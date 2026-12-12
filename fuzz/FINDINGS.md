@@ -370,6 +370,10 @@ Background campaign (2026-12-12 afternoon, ovh jobs <= 4 CPUs, scratch removed a
 mutants and over writer-matrix seeds 8,900 mutants (only the open canary class and the known incomplete-#293 zero-length
 run; no PLANK-OOB on the checked build); RGL1 11,000 inputs (1,427 fault runs, 3 known encoder leaks, nothing else);
 CON1 42 inputs (486 concurrent writes / 279 reads byte-identical or exact). Later rotations are added below as they finish.
+Rotation 2: MET1 checked 200,000 inputs (30.5M checked accesses, 0 violations); structured mutator, checked build, over
+the foreign + limits seeds 132,447 mutants (445M checked accesses): only the canary (one PLANK-OOB at the INT64 11-bit
+literal core, the known canary site) and #293; writer-matrix 90,913 mutants (normal): canary only. RGL1/CON1 shards were
+OOM-killed (native pool memory in 3-5 GiB pods, harness sizing, no result) and are rerun in smaller chunks.
 Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
 throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
