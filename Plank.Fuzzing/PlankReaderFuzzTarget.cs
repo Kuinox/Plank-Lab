@@ -2111,8 +2111,9 @@ public static class PlankReaderFuzzTarget
 
         // A repeated leaf has to go through NestedColumn<T>; the flat API refuses
         // it. Skipping them left the repetition-level decoding — the fiddliest
-        // bookkeeping in the format — entirely unexercised.
-        if (column.MaxRepetitionLevel > 0)
+        // bookkeeping in the format — entirely unexercised. So does a field of an optional group (two or more
+        // definition levels), which foreign writers (pyarrow/DuckDB/polars structs) produce.
+        if (ColumnTrace.IsNestedShape(column.MaxRepetitionLevel, column.MaxDefinitionLevel))
         {
             DrainNestedColumn(rowGroup, column);
             return;
@@ -2225,7 +2226,7 @@ public static class PlankReaderFuzzTarget
     // Plank bug, reported like an oracle mismatch.
     static void CrossCheckReadPaths(RowGroup rowGroup, LeafColumn column)
     {
-        if (column.MaxRepetitionLevel > 0)
+        if (ColumnTrace.IsNestedShape(column.MaxRepetitionLevel, column.MaxDefinitionLevel))
             return;
         switch (column.LogicalType)
         {
@@ -2323,7 +2324,7 @@ public static class PlankReaderFuzzTarget
             for (var columnIndex = 0; columnIndex < plain.Schema.LeafColumns.Length; columnIndex++)
             {
                 var column = plain.Schema.LeafColumns[columnIndex];
-                if (column.MaxRepetitionLevel > 0)
+                if (ColumnTrace.IsNestedShape(column.MaxRepetitionLevel, column.MaxDefinitionLevel))
                     continue;
                 RequireSameReads($"column '{column.Path}'",
                     "plain scan", TryReadPath(() => ReadPhysical(plain.RowGroups[groupIndex], column)),

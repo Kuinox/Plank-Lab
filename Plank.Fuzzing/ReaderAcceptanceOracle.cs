@@ -68,7 +68,7 @@ internal static class ReaderAcceptanceOracle
                     if (plank is not null)
                     {
                         var descriptor = column.ColumnDescriptor;
-                        var arrow = ColumnTrace.CaptureArrow(column, descriptor.MaxRepetitionLevel > 0,
+                        var arrow = ColumnTrace.CaptureArrow(column, ColumnTrace.IsNestedShape(descriptor.MaxRepetitionLevel, descriptor.MaxDefinitionLevel),
                             descriptor.MaxDefinitionLevel, descriptor.TypeLength);
                         var difference = ColumnTrace.Difference(plank, arrow);
                         if (difference is not null)

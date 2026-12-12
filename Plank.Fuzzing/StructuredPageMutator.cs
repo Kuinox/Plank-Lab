@@ -1033,7 +1033,7 @@ public static partial class StructuredPageMutator
                 {
                     using var column = group.Column(c);
                     var descriptor = column.ColumnDescriptor;
-                    traces[c] = ColumnTrace.CaptureArrow(column, descriptor.MaxRepetitionLevel > 0, descriptor.MaxDefinitionLevel, descriptor.TypeLength);
+                    traces[c] = ColumnTrace.CaptureArrow(column, ColumnTrace.IsNestedShape(descriptor.MaxRepetitionLevel, descriptor.MaxDefinitionLevel), descriptor.MaxDefinitionLevel, descriptor.TypeLength);
                 }
             }
         }

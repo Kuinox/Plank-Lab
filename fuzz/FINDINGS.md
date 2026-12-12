@@ -245,6 +245,19 @@ All other values: pyarrow, DuckDB and polars agree with each other and with Plan
 Scale shard (`agents/delta/campaign/interop.sh`: 200 random inputs x 9 writer routes -> 1,199 distinct Plank files):
 46 pyarrow aborts (#291 FLBA truncation) and 38 UnicodeDecodeError (#291 STRING bounds) dominate; everything else is in
 the reader-limitation / caller-data classes above; no new Plank defect.
+Reverse interop (`fuzz/tools/foreign-writers.py`, uv: DuckDB 2.0 COPY TO across ROW_GROUP_SIZE / compression+levels /
+PARQUET_VERSION / DICTIONARY_SIZE_LIMIT with unsigned, HUGEINT, DECIMAL(4/18/38), UUID, ENUM, INTERVAL, TIMESTAMPTZ/_NS/_MS/_S,
+TIME, BLOB, STRUCT/LIST/MAP/LIST<STRUCT>; pyarrow 26 across version 1.0/2.4/2.6, data_page_version, per-column dictionary,
+column_encoding PLAIN/DELTA_*/BYTE_STREAM_SPLIT/RLE, page index, statistics, page CRC, coerce_timestamps, non-compliant
+nested names, store_schema, sorting_columns, size statistics; polars across compression+level, statistics, data_page_size,
+row_group_size, use_pyarrow): 240 files through the reader target (every column, every read API and twin path vs Arrow):
+0 value mismatches over 7,357 columns, 0 faults besides 5 harness memory-budget trips (polars files with one row per row
+group x the target's dozens of read paths; one plain Plank pass allocates < 1 MB). Harness gap fixed on the way: fields
+of optional groups (two or more definition levels, every foreign struct) were read only through the flat API, which
+refuses them, so neither the reader target nor the Arrow value capture ever compared them (`ColumnTrace.IsNestedShape`:
+accepted foreign files 182 -> 223, compared columns 4,787 -> 7,357; existing reader corpora unchanged). Structured mutator
+over 208 foreign seeds (6,840 mutants): only the open canary class (hybrid-overflow in the generic dictionary literal
+decoder, incl. its silent and twin-path variants). 219 foreign seeds <= 8 KB in `fuzz/reader-foreign-seeds`.
 Real AVX-512 run of #300 (kuinox-desktop, `Avx512F.IsSupported` true, 2026-12-12): 3,000 BSA1 inputs through the
 64-bit BYTE_STREAM_SPLIT AVX-512 loop and the 32-bit AVX-512 branch: 140M values checked across the three read APIs,
 34M vs Arrow, 72k tier comparisons (all tiers natively), 3,000 spec ALP files + 1,475 mutants: 0 faults. (The

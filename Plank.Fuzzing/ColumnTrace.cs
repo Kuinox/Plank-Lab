@@ -88,9 +88,14 @@ public sealed class ColumnTrace
 
     // ---- Plank side -------------------------------------------------------
 
+    /// <summary>Columns captured through the nested (levels) API on both sides: repeated columns, and fields of
+    /// optional groups (more than one definition level), which the flat API refuses.</summary>
+    public static bool IsNestedShape(int maxRepetitionLevel, int maxDefinitionLevel)
+        => maxRepetitionLevel > 0 || maxDefinitionLevel > 1;
+
     public static ColumnTrace CapturePlank(RowGroup rowGroup, LeafColumn column)
     {
-        var nested = column.MaxRepetitionLevel > 0;
+        var nested = IsNestedShape(column.MaxRepetitionLevel, column.MaxDefinitionLevel);
         var trace = new ColumnTrace(nested);
         if (nested)
         {

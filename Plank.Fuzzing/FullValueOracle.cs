@@ -472,7 +472,7 @@ public static class FullValueOracle
                         {
                             using var column = group.Column(c);
                             var descriptor = column.ColumnDescriptor;
-                            var arrowTrace = ColumnTrace.CaptureArrow(column, descriptor.MaxRepetitionLevel > 0,
+                            var arrowTrace = ColumnTrace.CaptureArrow(column, ColumnTrace.IsNestedShape(descriptor.MaxRepetitionLevel, descriptor.MaxDefinitionLevel),
                                 descriptor.MaxDefinitionLevel, descriptor.TypeLength);
                             if (ColumnTrace.Difference(plankTrace, arrowTrace) is { } difference)
                                 throw Mismatch($"written: decoded values differ from Arrow ({difference[..difference.IndexOf('\n')]})",
