@@ -41,6 +41,10 @@ on them.
   too few pages without error; a page-pruned read then returns 80 values for a 66-row row group, or silently misses
   rows, where the unpruned read throws CorruptParquetException (value count vs the chunk's declared count, a check the
   cursor skips under a pruner). Repro: [`repros/pruned-scan-ignores-row-count/`](repros/pruned-scan-ignores-row-count/). Medium.
+- **#291 truncated bounds break Arrow readers** (TRN1): FIXED_LEN_BYTE_ARRAY bounds are cut to 4096 bytes, shorter
+  than the type length; pyarrow reads the data but **aborts the process** (C++ terminate, "Unexpected end of stream") on
+  any access to the chunk metadata or a filtered dataset read. STRING bounds are cut mid-codepoint (invalid UTF-8):
+  pyarrow's `.statistics.min` raises UnicodeDecodeError. Repro: [`repros/truncated-bounds-interop/`](repros/truncated-bounds-interop/). High (FLBA), low (STRING).
 - Minor: a page of 2147479489..2147483647 bytes (legal) is refused with the pool's
   `ArgumentOutOfRangeException: Buffer length must be <= 2147479488 (minimumByteLength)` from the read API instead of
   a `NotSupportedException` like other oversize pages (HCK1, zero-filler pages near Int32.MaxValue; repro case B's cursor line).
