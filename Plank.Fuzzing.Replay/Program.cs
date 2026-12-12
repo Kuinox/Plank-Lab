@@ -82,6 +82,15 @@ static class Program
             return 2;
         }
 
+        // Plank-written seeds across the writer option matrix (for `structured`): writer-matrix <dir> <count> <seed>
+        if (args.Length >= 4 && args[0] == "writer-matrix")
+        {
+            var count = WriterMatrixSeeds.Write(args[1], int.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture),
+                int.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture));
+            Console.WriteLine($"writer-matrix: {count} files in {args[1]}");
+            return 0;
+        }
+
         if (args[0] == "guard-selftest")
             return GuardSelfTest.Run(args[1]);
 

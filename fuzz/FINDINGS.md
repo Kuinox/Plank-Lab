@@ -141,7 +141,14 @@ default instance (129 members + 9 ref-struct members) refuses with InvalidOperat
 writer clears its slots fully; #286 every metadata value type read twice compares equal; #287 readers treat
 WorkerCount <= 0 as one worker; #289 unsigned 8/16/32/64 crossing the sign bit, 4 encodings x 4 orders x 2 page
 versions through the full-value oracle (116 files, 6,608 pages) clean; #290 all remaining ColumnStatistics.Empty sites
-are value-less; #298 sibling found in the appender (above). Still open: the real AVX-512 run of #300
+are value-less; #298 sibling found in the appender (above). Structured mutator over Plank's OWN files across the writer option matrix (`Replay writer-matrix <dir> <n> <seed>`,
+`WriterMatrixSeeds.cs`: 7 physical/logical types x every accepted encoding x 6 codecs x V1/V2 x page index/CRC/bloom x
+required/optional x page sizes x 1-3 row groups, long binaries for #291): 360 seeds, 12,628 mutants, 24 mutation kinds.
+23 kinds clean; the 39 findings are all `hybrid-overflow` in the generic `DecodeDictionaryLiteralIndexes<T>`
+(IndexOutOfRange / ArgumentOutOfRange, and NestedColumn accepting what the flat path rejects), i.e. the still-open
+canary class (round2-findings #0/#1), reproduced on Plank-written INT32/INT64/FLOAT/DOUBLE dictionary columns with
+every codec and both page versions; binary/decimal dictionaries (the guarded `int` overload) never hit it.
+Still open: the real AVX-512 run of #300
 (`fuzz/tools/avx512-bss-check.sh`; `agents/delta/campaign/avx512.sh` as a job on kuinox-desktop).
 
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
