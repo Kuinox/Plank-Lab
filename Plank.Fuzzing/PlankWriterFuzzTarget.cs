@@ -225,6 +225,14 @@ public static class PlankWriterFuzzTarget
             return;
         }
 
+        if (data.Length >= 1 + HugeChunkCases.Magic.Length
+            && data[0] == HugeChunkCases.Marker
+            && data.Slice(1, HugeChunkCases.Magic.Length).SequenceEqual(HugeChunkCases.Magic))
+        {
+            HugeChunkCases.Execute(data[(1 + HugeChunkCases.Magic.Length)..]);
+            return;
+        }
+
         if (data.Length >= 1 + NestedSurfaceCases.Magic.Length
             && data[0] == NestedSurfaceCases.Marker
             && data.Slice(1, NestedSurfaceCases.Magic.Length).SequenceEqual(NestedSurfaceCases.Magic))

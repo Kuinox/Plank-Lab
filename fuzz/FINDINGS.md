@@ -8,6 +8,25 @@ The detailed coverage and reachability notes that used to live here are in
 lab notes, not findings; see [About the notes](#about-the-notes) before relying
 on them.
 
+## Round 2 (2026-12-12, Plank master b822735) — delta: code changed since 3a6a28a
+
+- **#292 follow-up: the page-location scan is still 32-bit** (`PageMetadataReader.ScanPageLocations`, behind
+  `ParquetColumnChunkMetadata.OpenPages()` and the page pruner when a chunk has no offset index). #292 moved
+  `ParquetPageCursor` to `long` but the scan keeps `(uint)(chunkLength - offset - HeaderLength)` and
+  `int pageSize = HeaderLength + (int)CompressedPageSize`: (A) every **valid** chunk > 4 GiB whose remaining length mod
+  2^32 drops below a page size is rejected as corrupt; (B) a data page whose header + payload exceeds Int32.MaxValue
+  (legal: only compressed_page_size is an i32) throws `OverflowException`; (C) the same for a non-data page sends the
+  scan offset backwards (wrapped, read at offset 2^64-2^31: `EndOfStreamException`; an aligned layout could rescan
+  forever). Arrow reads all three files. Repro: [`repros/page-scan-64bit-chunk/`](repros/page-scan-64bit-chunk/)
+  (virtual source + sparse files). Found by the new HCK1 route (32 of 80 random seeds).
+- **Logical reader refuses INDEX_PAGE, other paths skip it.** Unpruned `Column<T>`/`NestedColumn<T>` throw
+  `NotSupportedException` ("Page type 'IndexPage' ... cannot be decoded") on a valid chunk with an INDEX_PAGE; Plank's
+  page scan, its pruned reader (same file, same column) and the physical cursor skip it, as Arrow does.
+  Repro: [`repros/logical-reader-index-page/`](repros/logical-reader-index-page/) (165-byte file).
+- Minor: a page of 2147479489..2147483647 bytes (legal) is refused with the pool's
+  `ArgumentOutOfRangeException: Buffer length must be <= 2147479488 (minimumByteLength)` from the read API instead of
+  a `NotSupportedException` like other oversize pages (HCK1, zero-filler pages near Int32.MaxValue; repro case B's cursor line).
+
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
 
 - **Dictionary literal-run group count overflows in `ColumnChunkReader.DecodeDictionaryIndexesIntoBuffer<T>`** (the

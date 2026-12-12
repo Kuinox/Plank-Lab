@@ -1,0 +1,743 @@
+using System.Buffers.Binary;
+using Plank.Reading;
+using Plank.Reading.Logical;
+using Plank.Reading.Physical;
+
+namespace Plank.Fuzzing;
+
+/// <summary>
+/// Route 0xCB "HCK1": column chunks whose byte offsets and sizes straddle 2^31 / 2^32 / 2^33 (Plank #292 made the
+/// chunk arithmetic 64-bit). No real multi-GiB file is written: <see cref="VirtualSource"/> serves a hand-built file
+/// whose filler pages (INDEX_PAGE, skipped by every reader) are generated on demand and whose payloads are zeros, so
+/// a 5 GiB chunk costs a few KiB of memory. The fuzzer picks the boundary, the distance to it, the filler page size,
+/// where the real data pages sit (before / after / between the filler), a dictionary page, the offset index (whose
+/// gaps then contain the filler), the column index, a second column chunk placed after the huge one (file offsets
+/// above 4 GiB), and the read paths. Every generated file is valid, so the oracle is exact: every read path must
+/// succeed and return the generated values and page layout; any exception is a finding.
+/// </summary>
+internal static class HugeChunkCases
+{
+    internal const byte Marker = 0xCB;
+    internal static ReadOnlySpan<byte> Magic => "HCK1"u8;
+
+    static long _runs, _bytesServed;
+    static readonly int Timeout = int.TryParse(Environment.GetEnvironmentVariable("PLANK_HCK1_TIMEOUT"), out var t) ? t : 300;
+
+    static HugeChunkCases()
+    {
+        if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
+                $"HCK1 runs={_runs} virtualBytesServed={_bytesServed} indexPageRefusals={_indexPageRefusals}");
+    }
+
+    sealed class Cur(ReadOnlySpan<byte> data)
+    {
+        readonly byte[] _d = data.ToArray();
+        int _i;
+        public byte Byte() => _d.Length == 0 ? (byte)0 : _d[_i++ % _d.Length];
+        public int Int(int min, int maxExclusive)
+        {
+            uint v = Byte();
+            v |= (uint)Byte() << 8;
+            v |= (uint)Byte() << 16;
+            v |= (uint)Byte() << 24;
+            return min + (int)(v % (uint)(maxExclusive - min));
+        }
+        public long Long() => (long)(((ulong)(uint)Int(int.MinValue, int.MaxValue) << 32) | (uint)Int(int.MinValue, int.MaxValue));
+        public T Pick<T>(params T[] choices) => choices[Int(0, choices.Length)];
+        public bool Bool() => Int(0, 2) == 0;
+    }
+
+    static void Fail(string message) => throw new InvalidOperationException("HCK1: " + message);
+
+    // ---- Thrift compact writer ---------------------------------------------------------------------
+
+    sealed class Thrift
+    {
+        readonly List<byte> _b = [];
+        readonly Stack<short> _last = new();
+        short _field;
+        public byte[] ToArray() => [.. _b];
+        public int Length => _b.Count;
+        void Varint(ulong v) { while (v >= 0x80) { _b.Add((byte)(v | 0x80)); v >>= 7; } _b.Add((byte)v); }
+        void ZigZag(long v) => Varint((ulong)((v << 1) ^ (v >> 63)));
+        void Header(short id, byte type)
+        {
+            var delta = id - _field;
+            if (delta is > 0 and <= 15) _b.Add((byte)((delta << 4) | type));
+            else { _b.Add(type); ZigZag(id); }
+            _field = id;
+        }
+        public Thrift I32(short id, long v) { Header(id, 5); ZigZag(v); return this; }
+        public Thrift I64(short id, long v) { Header(id, 6); ZigZag(v); return this; }
+        public Thrift Bin(short id, ReadOnlySpan<byte> v) { Header(id, 8); Varint((ulong)v.Length); _b.AddRange(v.ToArray()); return this; }
+        public Thrift Begin(short id) { Header(id, 12); _last.Push(_field); _field = 0; return this; }
+        public Thrift BeginElement() { _last.Push(_field); _field = 0; return this; }
+        public Thrift End() { _b.Add(0); _field = _last.Pop(); return this; }
+        public Thrift List(short id, byte elementType, int count)
+        {
+            Header(id, 9);
+            if (count < 15) _b.Add((byte)((count << 4) | elementType));
+            else { _b.Add((byte)(0xF0 | elementType)); Varint((ulong)count); }
+            return this;
+        }
+        public Thrift ListI32(short id, params int[] v) { List(id, 5, v.Length); foreach (var x in v) ZigZag(x); return this; }
+        public Thrift ListI64(short id, IReadOnlyList<long> v) { List(id, 6, v.Count); foreach (var x in v) ZigZag(x); return this; }
+        public Thrift ListBool(short id, IReadOnlyList<bool> v) { List(id, 1, v.Count); foreach (var x in v) _b.Add(x ? (byte)1 : (byte)2); return this; }
+        public Thrift ListBin(short id, IReadOnlyList<byte[]> v)
+        {
+            List(id, 8, v.Count);
+            foreach (var x in v) { Varint((ulong)x.Length); _b.AddRange(x); }
+            return this;
+        }
+    }
+
+    enum PageKind { Index, Dictionary, Data }
+
+    /// <param name="padding">0, or 1-10: a page Statistics struct holding only distinct_count, whose varint is
+    /// <paramref name="padding"/> bytes long, adding padding + 3 bytes to the header.</param>
+    static byte[] PageHeaderBytes(PageKind kind, int uncompressed, int compressed, int valueCount, bool dictionaryEncoded,
+        int padding = 0)
+    {
+        var t = new Thrift();
+        t.BeginElement();
+        t.I32(1, kind switch { PageKind.Data => 0, PageKind.Index => 1, _ => 2 });
+        t.I32(2, uncompressed).I32(3, compressed);
+        switch (kind)
+        {
+            case PageKind.Data:
+                t.Begin(5).I32(1, valueCount).I32(2, dictionaryEncoded ? 8 : 0).I32(3, 3).I32(4, 3);
+                if (padding > 0)
+                    t.Begin(5).I64(4, padding == 1 ? 0 : 1L << (7 * (padding - 1) - 1)).End();
+                t.End();
+                break;
+            case PageKind.Index:
+                t.Begin(6).End();
+                break;
+            default:
+                t.Begin(7).I32(1, valueCount).I32(2, 0).End();
+                break;
+        }
+        t.End();
+        return t.ToArray();
+    }
+
+    /// <summary>A page whose bytes are a header, an explicit payload prefix and then zeros up to its total size.</summary>
+    sealed record Segment(long Offset, long Length, byte[] Bytes);
+
+    sealed class VirtualSource(List<Segment> segments, long length) : IParquetReadSource
+    {
+        public ulong Length => (ulong)length;
+        public long Served;
+
+        public void ReadExactly(ulong offset, Span<byte> destination)
+        {
+            if (offset > (ulong)length || (ulong)destination.Length > (ulong)length - offset)
+                throw new EndOfStreamException($"virtual read [{offset}, +{destination.Length}) beyond {length}");
+            Served += destination.Length;
+            var position = (long)offset;
+            var lo = 0;
+            var hi = segments.Count - 1;
+            while (lo < hi)
+            {
+                var mid = (lo + hi + 1) / 2;
+                if (segments[mid].Offset <= position) lo = mid; else hi = mid - 1;
+            }
+            var index = lo;
+            while (!destination.IsEmpty)
+            {
+                var segment = segments[index];
+                var within = position - segment.Offset;
+                var take = (int)Math.Min(destination.Length, segment.Length - within);
+                if (take <= 0)
+                {
+                    index++;
+                    continue;
+                }
+                var explicitBytes = (int)Math.Clamp(segment.Bytes.Length - within, 0, take);
+                if (explicitBytes > 0)
+                    segment.Bytes.AsSpan((int)within, explicitBytes).CopyTo(destination);
+                destination[explicitBytes..take].Clear();
+                destination = destination[take..];
+                position += take;
+                index++;
+            }
+        }
+
+        public void Dispose() { }
+    }
+
+    sealed class ExpectedPage
+    {
+        public PageKind Kind;
+        public long Offset;
+        public long TotalLength;
+        public int HeaderLength;
+        public long[] Values = [];
+        public long Zeros; // filler data pages: this many zero values (PLAIN, payload all zeros)
+        public long FirstRow;
+        public long RowCount => Kind == PageKind.Data ? Values.Length + Zeros : 0;
+    }
+
+    /// <summary>Streams expected values page by page so multi-GiB zero filler needs no memory.</summary>
+    sealed class ExpectedStream(IEnumerable<ExpectedPage> pages)
+    {
+        readonly IEnumerator<ExpectedPage> _pages = pages.GetEnumerator();
+        ExpectedPage? _page;
+        long _within;
+        public long Consumed;
+
+        public string? Consume(ReadOnlySpan<long> actual)
+        {
+            while (!actual.IsEmpty)
+            {
+                while (_page is null || _within >= _page.RowCount)
+                {
+                    if (!_pages.MoveNext())
+                        return $"{actual.Length} values beyond the expected {Consumed}";
+                    _page = _pages.Current;
+                    _within = 0;
+                }
+                var take = (int)Math.Min(actual.Length, _page.RowCount - _within);
+                if (_page.Zeros > 0)
+                {
+                    var bad = actual[..take].IndexOfAnyExcept(0L);
+                    if (bad >= 0)
+                        return $"value {Consumed + bad} is {actual[bad]}, expected 0 (zero filler page at {_page.Offset})";
+                }
+                else
+                {
+                    var want = _page.Values.AsSpan((int)_within, take);
+                    for (var i = 0; i < take; i++)
+                        if (actual[i] != want[i])
+                            return $"value {Consumed + i} is {actual[i]}, expected {want[i]} (page at {_page.Offset})";
+                }
+                _within += take;
+                Consumed += take;
+                actual = actual[take..];
+            }
+            return null;
+        }
+
+        public string? Finish()
+        {
+            while (_page is null || _within >= _page.RowCount)
+            {
+                if (!_pages.MoveNext())
+                    return null;
+                _page = _pages.Current;
+                _within = 0;
+            }
+            return $"only {Consumed} values read, more expected (page at {_page.Offset})";
+        }
+    }
+
+    sealed class ExpectedChunk
+    {
+        public readonly List<ExpectedPage> Pages = [];
+        public long Start;
+        public long Length;
+        public long[] Dictionary = [];
+        public bool DictionaryEncoded;
+        public long ValueCount => Pages.Sum(p => p.RowCount);
+        public IEnumerable<ExpectedPage> DataPages => Pages.Where(p => p.Kind == PageKind.Data);
+        public bool HasIndexPages => Pages.Any(p => p.Kind == PageKind.Index);
+    }
+
+    sealed class Builder
+    {
+        public readonly List<Segment> Segments = [];
+        public long Position;
+
+        public void Add(byte[] bytes, long totalLength)
+        {
+            Segments.Add(new Segment(Position, totalLength, bytes));
+            Position += totalLength;
+        }
+    }
+
+    static int PlainSize(long[] values) => values.Length * 8;
+
+    static byte[] PlainPayload(long[] values)
+    {
+        var payload = new byte[values.Length * 8];
+        for (var i = 0; i < values.Length; i++)
+            BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(i * 8), values[i]);
+        return payload;
+    }
+
+    static byte[] DictionaryPayload(long[] values, long[] dictionary)
+    {
+        // Bit width 8, one RLE run per value: (1 << 1) then the index byte.
+        var payload = new List<byte> { 8 };
+        foreach (var v in values)
+        {
+            payload.Add(2);
+            payload.Add((byte)Array.IndexOf(dictionary, v));
+        }
+        return [.. payload];
+    }
+
+    static void AddDataPage(Builder b, ExpectedChunk chunk, long[] values, ref long row)
+    {
+        var payload = chunk.DictionaryEncoded ? DictionaryPayload(values, chunk.Dictionary) : PlainPayload(values);
+        var header = PageHeaderBytes(PageKind.Data, payload.Length, payload.Length, values.Length, chunk.DictionaryEncoded);
+        chunk.Pages.Add(new ExpectedPage
+        {
+            Kind = PageKind.Data, Offset = b.Position, TotalLength = header.Length + payload.Length,
+            HeaderLength = header.Length, Values = values, FirstRow = row,
+        });
+        row += values.Length;
+        b.Add([.. header, .. payload], header.Length + payload.Length);
+    }
+
+    /// <summary>Adds INDEX_PAGE filler of exactly <paramref name="total"/> bytes in pages of at most
+    /// <paramref name="pageTotal"/> bytes (each &lt;= Int32.MaxValue).</summary>
+    static void AddFiller(Builder b, ExpectedChunk chunk, long total, long pageTotal, bool zeroDataPages, ref long row)
+    {
+        const int minimum = 64;
+        while (total > 0)
+        {
+            var size = Math.Min(total, pageTotal);
+            if (total - size is > 0 and < minimum)
+                size = total - minimum; // keep room for a last page
+            if (size < minimum)
+                size = total;
+            // header(c) + c jumps where c's varints grow, so a few sizes cannot be encoded exactly:
+            // shrink the page and let the next one absorb the difference.
+            byte[]? header;
+            long zeros = 0;
+            while ((header = zeroDataPages ? SolveZeroDataHeader(size, out zeros) : SolveIndexHeader(size)) is null)
+                size -= minimum;
+            chunk.Pages.Add(new ExpectedPage
+            {
+                Kind = zeroDataPages ? PageKind.Data : PageKind.Index, Offset = b.Position, TotalLength = size,
+                HeaderLength = header.Length, Zeros = zeros, FirstRow = row,
+            });
+            row += zeros;
+            b.Add(header, size);
+            total -= size;
+        }
+    }
+
+    /// <summary>A PLAIN INT64 data page of exactly <paramref name="size"/> bytes holding zeros only; the header is
+    /// padded through a page Statistics distinct_count when 8 does not divide the rest.</summary>
+    static byte[]? SolveZeroDataHeader(long size, out long zeros)
+    {
+        zeros = 0;
+        var n = Math.Max(1, (size - 24) / 8);
+        for (var attempt = 0; attempt < 6 && n > 0; attempt++, n--)
+        {
+            if (n * 8 > int.MaxValue)
+                continue;
+            var plain = PageHeaderBytes(PageKind.Data, (int)(n * 8), (int)(n * 8), (int)n, false);
+            var rest = size - plain.Length - n * 8;
+            byte[] header;
+            if (rest == 0)
+                header = plain;
+            else if (rest is >= 4 and <= 13)
+                header = PageHeaderBytes(PageKind.Data, (int)(n * 8), (int)(n * 8), (int)n, false, padding: (int)rest - 3);
+            else
+                continue;
+            if (header.Length + n * 8 != size)
+                continue;
+            zeros = n;
+            return header;
+        }
+        return null;
+    }
+
+    static byte[]? SolveIndexHeader(long size)
+    {
+        var compressed = Math.Max(0, size - 8);
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            if (compressed is < 0 or > int.MaxValue)
+                return null;
+            var header = PageHeaderBytes(PageKind.Index, (int)compressed, (int)compressed, 0, false);
+            var diff = size - header.Length - compressed;
+            if (diff == 0)
+                return header;
+            compressed += diff;
+        }
+        return null;
+    }
+
+    static long DataPageLength(ExpectedChunk chunk, long[] values)
+    {
+        var payload = chunk.DictionaryEncoded ? DictionaryPayload(values, chunk.Dictionary) : PlainPayload(values);
+        return PageHeaderBytes(PageKind.Data, payload.Length, payload.Length, values.Length, chunk.DictionaryEncoded).Length + payload.Length;
+    }
+
+    static long[] DrawValues(Cur c, int count, long[]? dictionary)
+    {
+        var values = new long[count];
+        for (var i = 0; i < count; i++)
+            values[i] = dictionary is null ? c.Long() >> c.Int(0, 64) : dictionary[c.Int(0, dictionary.Length)];
+        return values;
+    }
+
+    internal static void Execute(ReadOnlySpan<byte> data)
+    {
+        _runs++;
+        var c = new Cur(data);
+        var boundary = c.Pick(1L << 31, 1L << 32, (1L << 32) + (1L << 31), 1L << 33, (1L << 31) * 5);
+        var deltaChoice = c.Int(0, 6);
+        // Pages: compressed_page_size is an i32, so header + payload may exceed Int32.MaxValue by the header length.
+        var pageTotal = c.Pick(1L << 16, 1L << 20, 1L << 24, (1L << 28) + 3, int.MaxValue, (long)int.MaxValue + c.Int(1, 24),
+            (long)c.Int(1 << 12, int.MaxValue));
+        var layout = c.Int(0, 4); // 0: data, filler; 1: filler, data; 2: data, filler, data; 3: two fillers
+        var dictionary = c.Int(0, 3) == 0;
+        var offsetIndex = c.Bool();
+        var columnIndex = offsetIndex && c.Bool();
+        // Zero filler: PLAIN data pages of zeros (every read path, rows beyond 2^31); otherwise INDEX_PAGE filler,
+        // which readers skip (page scan, offset-index gap validation, physical cursor).
+        var zeroFiller = c.Bool();
+        var secondColumn = !zeroFiller && c.Bool();
+        var secondRowGroup = c.Int(0, 3) == 0;
+        var prefixPad = c.Int(0, 4) == 0 ? (long)c.Int(0, 1 << 20) : 0;
+
+        var b = new Builder();
+        b.Add("PAR1"u8.ToArray(), 4);
+        if (prefixPad > 0)
+            b.Add([], prefixPad); // unreferenced bytes between the magic and the first chunk (allowed)
+
+        var rowGroups = new List<(ExpectedChunk[] Chunks, long Rows)>();
+        for (var g = 0; g < (secondRowGroup ? 2 : 1); g++)
+        {
+            var a = BuildHugeChunk(c, b, c.Int(1, 40), boundary, deltaChoice, pageTotal, layout, dictionary && g == 0, zeroFiller);
+            var rows = a.ValueCount;
+            var chunks = new List<ExpectedChunk> { a };
+            if (secondColumn)
+                chunks.Add(BuildSmallChunk(c, b, rows));
+            rowGroups.Add(([.. chunks], rows));
+        }
+
+        // Page indexes after the chunks, as writers place them.
+        var indexes = new Dictionary<(int, int), (long ColumnIndexOffset, int ColumnIndexLength, long OffsetIndexOffset, int OffsetIndexLength)>();
+        if (offsetIndex)
+        {
+            for (var g = 0; g < rowGroups.Count; g++)
+            for (var col = 0; col < rowGroups[g].Chunks.Length; col++)
+            {
+                var chunk = rowGroups[g].Chunks[col];
+                long ciOffset = 0;
+                var ciLength = 0;
+                if (columnIndex)
+                {
+                    var ci = new Thrift().BeginElement();
+                    var dataPages = chunk.DataPages.ToList();
+                    ci.ListBool(1, dataPages.Select(_ => false).ToList());
+                    ci.ListBin(2, dataPages.Select(p => BitConverter.GetBytes(p.Zeros > 0 ? 0 : p.Values.Min())).ToList());
+                    ci.ListBin(3, dataPages.Select(p => BitConverter.GetBytes(p.Zeros > 0 ? 0 : p.Values.Max())).ToList());
+                    ci.I32(4, 0);
+                    ci.ListI64(5, dataPages.Select(_ => 0L).ToList());
+                    var bytes = ci.End().ToArray();
+                    ciOffset = b.Position;
+                    ciLength = bytes.Length;
+                    b.Add(bytes, bytes.Length);
+                }
+                var oi = new Thrift().BeginElement();
+                var locations = chunk.DataPages.ToList();
+                oi.List(1, 12, locations.Count);
+                foreach (var p in locations)
+                    oi.BeginElement().I64(1, p.Offset).I32(2, p.TotalLength).I64(3, p.FirstRow).End();
+                var oiBytes = oi.End().ToArray();
+                indexes[(g, col)] = (ciOffset, ciLength, b.Position, oiBytes.Length);
+                b.Add(oiBytes, oiBytes.Length);
+            }
+        }
+
+        var columnCount = secondColumn ? 2 : 1;
+        var footer = new Thrift().BeginElement();
+        footer.I32(1, 1);
+        footer.List(2, 12, 1 + columnCount);
+        footer.BeginElement().Bin(4, "schema"u8).I32(5, columnCount).End();
+        footer.BeginElement().I32(1, 2).I32(3, 0).Bin(4, "a"u8).End();
+        if (secondColumn)
+            footer.BeginElement().I32(1, 2).I32(3, 0).Bin(4, "b"u8).End();
+        footer.I64(3, rowGroups.Sum(r => r.Rows));
+        footer.List(4, 12, rowGroups.Count);
+        for (var g = 0; g < rowGroups.Count; g++)
+        {
+            footer.BeginElement();
+            footer.List(1, 12, columnCount);
+            for (var col = 0; col < columnCount; col++)
+            {
+                var chunk = rowGroups[g].Chunks[col];
+                var firstData = chunk.DataPages.First().Offset;
+                footer.BeginElement().I64(2, chunk.Start);
+                footer.Begin(3).I32(1, 2);
+                if (chunk.DictionaryEncoded) footer.ListI32(2, 0, 8, 3); else footer.ListI32(2, 0, 3);
+                footer.ListBin(3, [col == 0 ? "a"u8.ToArray() : "b"u8.ToArray()]);
+                footer.I32(4, 0).I64(5, chunk.ValueCount).I64(6, chunk.Length).I64(7, chunk.Length).I64(9, firstData);
+                if (chunk.DictionaryEncoded)
+                    footer.I64(11, chunk.Start);
+                footer.End();
+                if (indexes.TryGetValue((g, col), out var ix))
+                {
+                    footer.I64(4, ix.OffsetIndexOffset).I32(5, ix.OffsetIndexLength);
+                    if (ix.ColumnIndexLength > 0)
+                        footer.I64(6, ix.ColumnIndexOffset).I32(7, ix.ColumnIndexLength);
+                }
+                footer.End();
+            }
+            footer.I64(2, rowGroups[g].Chunks.Sum(k => k.Length)).I64(3, rowGroups[g].Rows);
+            footer.End();
+        }
+        var footerBytes = footer.End().ToArray();
+        b.Add(footerBytes, footerBytes.Length);
+        var tail = new byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(tail, footerBytes.Length);
+        "PAR1"u8.CopyTo(tail.AsSpan(4));
+        b.Add(tail, 8);
+
+        var source = new VirtualSource(b.Segments, b.Position);
+        var where = $"boundary={boundary} delta={deltaChoice} pageTotal={pageTotal} layout={layout} dict={dictionary} zeroFiller={zeroFiller} " +
+                    $"oi={offsetIndex} ci={columnIndex} cols={columnCount} groups={rowGroups.Count} " +
+                    $"chunk0=[{rowGroups[0].Chunks[0].Start}, +{rowGroups[0].Chunks[0].Length}] file={b.Position}";
+        try
+        {
+            // A wrapped page size can send a page scan backwards forever: a hang is a finding.
+            Exception? failure = null;
+            var worker = new Thread(() =>
+            {
+                try { Check(c, source, rowGroups, where); }
+                catch (Exception e) { failure = e; }
+            }, 64 << 20) { IsBackground = true, Name = "HCK1" };
+            worker.Start();
+            if (!worker.Join(TimeSpan.FromSeconds(Timeout)))
+                Fail($"no result after {Timeout}s (hang?) ({where})");
+            if (failure is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+        finally
+        {
+            _bytesServed += source.Served;
+        }
+    }
+
+    static ExpectedChunk BuildHugeChunk(Cur c, Builder b, long rows, long boundary, int deltaChoice, long pageTotal,
+        int layout, bool dictionaryEncoded, bool zeroFiller)
+    {
+        var chunk = new ExpectedChunk { Start = b.Position, DictionaryEncoded = dictionaryEncoded };
+        if (dictionaryEncoded)
+        {
+            chunk.Dictionary = Enumerable.Range(0, c.Int(1, 20)).Select(i => (long)i * 7919 - 3).ToArray();
+            var payload = PlainPayload(chunk.Dictionary);
+            var header = PageHeaderBytes(PageKind.Dictionary, payload.Length, payload.Length, chunk.Dictionary.Length, false);
+            chunk.Pages.Add(new ExpectedPage { Kind = PageKind.Dictionary, Offset = b.Position, TotalLength = header.Length + payload.Length, HeaderLength = header.Length });
+            b.Add([.. header, .. payload], header.Length + payload.Length);
+        }
+
+        // Split the rows into 1-4 data pages, placed around the filler.
+        var pageCount = (int)Math.Min(rows, c.Int(1, 5));
+        var split = new List<long[]>();
+        var left = rows;
+        for (var i = 0; i < pageCount; i++)
+        {
+            var n = i == pageCount - 1 ? left : Math.Max(1, Math.Min(left - (pageCount - 1 - i), c.Int(1, (int)left + 1)));
+            split.Add(DrawValues(c, (int)n, dictionaryEncoded ? chunk.Dictionary : null));
+            left -= n;
+        }
+        // Estimate the data page sizes to aim the chunk length at the boundary.
+        var dataBytes = split.Sum(v => DataPageLength(chunk, v));
+        var dictionaryBytes = b.Position - chunk.Start;
+        var target = deltaChoice switch
+        {
+            0 => boundary,
+            1 => boundary - 1,
+            2 => boundary + 1,
+            3 => boundary - pageTotal / 2,
+            4 => boundary + c.Int(0, 1 << 16),
+            _ => boundary - c.Int(0, 1 << 16),
+        };
+        // When the target is aimed at the chunk start offset instead (chunk offset straddling the boundary),
+        // the filler before data pages moves the data pages' file offsets across it.
+        var fillerTotal = Math.Max(64, target - dictionaryBytes - dataBytes - (c.Bool() ? chunk.Start : 0));
+
+        // A chunk starts at its dictionary page, else at its first data page: INDEX_PAGE filler may only lead
+        // after a dictionary page.
+        if (!zeroFiller && !dictionaryEncoded && layout is 1 or 3)
+            layout = layout == 1 ? 2 : 0;
+        var row = 0L;
+        switch (layout)
+        {
+            case 0:
+                foreach (var v in split) AddDataPage(b, chunk, v, ref row);
+                AddFiller(b, chunk, fillerTotal, pageTotal, zeroFiller, ref row);
+                break;
+            case 1:
+                AddFiller(b, chunk, fillerTotal, pageTotal, zeroFiller, ref row);
+                foreach (var v in split) AddDataPage(b, chunk, v, ref row);
+                break;
+            case 2:
+                AddDataPage(b, chunk, split[0], ref row);
+                AddFiller(b, chunk, fillerTotal, pageTotal, zeroFiller, ref row);
+                foreach (var v in split.Skip(1)) AddDataPage(b, chunk, v, ref row);
+                break;
+            default:
+                var first = fillerTotal / 2;
+                AddFiller(b, chunk, Math.Max(64, first), pageTotal, zeroFiller, ref row);
+                AddDataPage(b, chunk, split[0], ref row);
+                AddFiller(b, chunk, Math.Max(64, fillerTotal - first), pageTotal, zeroFiller, ref row);
+                foreach (var v in split.Skip(1)) AddDataPage(b, chunk, v, ref row);
+                break;
+        }
+        chunk.Length = b.Position - chunk.Start;
+        return chunk;
+    }
+
+    static ExpectedChunk BuildSmallChunk(Cur c, Builder b, long rows)
+    {
+        var chunk = new ExpectedChunk { Start = b.Position };
+        var row = 0L;
+        AddDataPage(b, chunk, DrawValues(c, (int)rows, null), ref row);
+        chunk.Length = b.Position - chunk.Start;
+        return chunk;
+    }
+
+    static void Check(Cur c, VirtualSource source, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, string where)
+    {
+        // 1. Page metadata (offset index, or the page-location scan without one).
+        using (var reader = new ParquetReader())
+        {
+            reader.Reset(source);
+            for (var g = 0; g < rowGroups.Count; g++)
+            for (var col = 0; col < rowGroups[g].Chunks.Length; col++)
+            {
+                var expected = rowGroups[g].Chunks[col].DataPages.ToList();
+                ParquetDataPageMetadataCollection pages;
+                try
+                {
+                    pages = reader.RowGroups[g].GetColumnMetadata(col).OpenPages();
+                }
+                catch (Exception e)
+                {
+                    Fail($"OpenPages rg{g} c{col} threw {e.GetType().Name}: {e.Message} ({where})");
+                    return;
+                }
+                using (pages)
+                {
+                    if (pages.Count != expected.Count)
+                        Fail($"OpenPages rg{g} c{col}: {pages.Count} pages, expected {expected.Count} ({where})");
+                    var i = 0;
+                    foreach (var page in pages)
+                    {
+                        var e = expected[i++];
+                        if (page.Offset != (ulong)e.Offset || page.CompressedSize != (uint)e.TotalLength ||
+                            page.RowCount is { } rc && rc != (ulong)e.RowCount ||
+                            page.FirstRowIndex is { } fr && fr != (ulong)e.FirstRow)
+                            Fail($"OpenPages rg{g} c{col} page {i - 1}: offset {page.Offset} size {page.CompressedSize} rows {page.RowCount} first {page.FirstRowIndex}, " +
+                                 $"expected {e.Offset} {e.TotalLength} {e.RowCount} {e.FirstRow} ({where})");
+                    }
+                }
+            }
+        }
+
+        // 2. Logical values through the unpruned page cursor.
+        using (var reader = new ParquetReader())
+        {
+            reader.Reset(source);
+            CheckValues(reader, rowGroups, null, where + " unpruned");
+        }
+
+        // 3. A page pruner selecting a drawn subset of data pages of column a.
+        var keepMask = c.Int(0, 1 << 16);
+        using (var reader = new ParquetReader())
+        {
+            var mask = keepMask;
+            reader.Reset(source, (in ParquetDataPageMetadata page) => page.PageOrdinal >= 16 || (mask >> page.PageOrdinal & 1) != 0);
+            CheckValues(reader, rowGroups, keepMask, where + $" pruned mask={keepMask:x}");
+        }
+
+        // 4. Physical page cursor: every page, in order, with its header and payload.
+        using (var physical = new ParquetFileReader())
+        {
+            physical.Reset(source);
+            for (var g = 0; g < rowGroups.Count; g++)
+            for (var col = 0; col < rowGroups[g].Chunks.Length; col++)
+            {
+                var expected = rowGroups[g].Chunks[col].Pages;
+                var i = 0;
+                try
+                {
+                    using var cursor = physical.OpenPages(g, col);
+                    while (cursor.MoveNext())
+                    {
+                        if (i >= expected.Count)
+                            Fail($"cursor rg{g} c{col}: more than {expected.Count} pages ({where})");
+                        var e = expected[i++];
+                        var header = cursor.CurrentHeader;
+                        var kind = header.Type switch
+                        {
+                            PageHeaderType.IndexPage => PageKind.Index,
+                            PageHeaderType.DictionaryPage => PageKind.Dictionary,
+                            _ => PageKind.Data,
+                        };
+                        if (kind != e.Kind || header.HeaderLength + (long)header.CompressedPageSize != e.TotalLength)
+                            Fail($"cursor rg{g} c{col} page {i - 1}: {header.Type} {header.HeaderLength}+{header.CompressedPageSize}, expected {e.Kind} {e.TotalLength} ({where})");
+                        if (kind == PageKind.Data)
+                        {
+                            var payload = cursor.CurrentPayload;
+                            var chunk = rowGroups[g].Chunks[col];
+                            var bad = e.Zeros > 0
+                                ? payload.Length != e.Zeros * 8 || payload.IndexOfAnyExcept((byte)0) >= 0
+                                : !payload.SequenceEqual(chunk.DictionaryEncoded ? DictionaryPayload(e.Values, chunk.Dictionary) : PlainPayload(e.Values));
+                            if (bad)
+                                Fail($"cursor rg{g} c{col} page {i - 1}: payload differs ({where})");
+                        }
+                    }
+                }
+                catch (InvalidOperationException e) when (e.Message.StartsWith("HCK1", StringComparison.Ordinal))
+                {
+                    throw;
+                }
+                catch (Exception e)
+                {
+                    Fail($"cursor rg{g} c{col} threw {e.GetType().Name}: {e.Message} ({where})");
+                }
+                if (i != expected.Count)
+                    Fail($"cursor rg{g} c{col}: {i} pages, expected {expected.Count} ({where})");
+            }
+        }
+    }
+
+    static long _indexPageRefusals;
+
+    static void CheckValues(ParquetReader reader, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, int? keepMask, string where)
+    {
+        for (var g = 0; g < rowGroups.Count; g++)
+        for (var col = 0; col < rowGroups[g].Chunks.Length; col++)
+        {
+            var chunk = rowGroups[g].Chunks[col];
+            var expected = new ExpectedStream(keepMask is { } mask
+                ? chunk.DataPages.Where((_, ordinal) => ordinal >= 16 || (mask >> ordinal & 1) != 0)
+                : chunk.DataPages);
+            string? problem = null;
+            try
+            {
+                foreach (var buffer in reader.RowGroups[g].Column<long>(col))
+                    if ((problem ??= expected.Consume(buffer.Values)) is not null)
+                        break;
+                problem ??= expected.Finish();
+            }
+            catch (NotSupportedException e) when (keepMask is null && chunk.HasIndexPages && KnownIndexPageRefusal &&
+                                                  e.Message.StartsWith("Page type 'IndexPage'", StringComparison.Ordinal))
+            {
+                // Finding HCK1-INDEXPAGE (fuzz/FINDINGS.md): the unpruned logical reader refuses INDEX_PAGE, which the
+                // page scan, the pruned reader, the physical cursor and Arrow all skip.
+                _indexPageRefusals++;
+                continue;
+            }
+            catch (Exception e)
+            {
+                Fail($"values rg{g} c{col} threw {e.GetType().Name}: {e.Message} ({where})");
+            }
+            if (problem is not null)
+                Fail($"values rg{g} c{col}: {problem} ({where})");
+        }
+    }
+
+    static readonly bool KnownIndexPageRefusal = Environment.GetEnvironmentVariable("PLANK_HCK1_STRICT_INDEX_PAGES") != "1";
+}
