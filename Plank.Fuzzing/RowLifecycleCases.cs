@@ -29,7 +29,7 @@ internal static class RowLifecycleCases
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"RGL1 runs={_runs} rows={_rows} appends={_appends} files={_files} rowGroups={_groups} nestedAppendRuns={_nestedAppends} appendRangeRuns={AppendLatestRangeCases.Runs} appendRangeDisagreements={AppendLatestRangeCases.Disagreements}");
+                $"RGL1 runs={_runs} rows={_rows} appends={_appends} files={_files} rowGroups={_groups} nestedAppendRuns={_nestedAppends} appendRangeRuns={AppendLatestRangeCases.Runs} appendRangeDisagreements={AppendLatestRangeCases.Disagreements} faultRuns={FaultInjectionCases.Runs} faultsFired={FaultInjectionCases.Fired} faultFree={FaultInjectionCases.Clean} writesAfterFault={FaultInjectionCases.AfterFault}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -58,8 +58,11 @@ internal static class RowLifecycleCases
     {
         _runs++;
         var c = new Cur(data);
-        switch (c.Int(0, 7))
+        switch (c.Int(0, 8))
         {
+            case 7:
+                FaultInjectionCases.Execute((min, max) => c.Int(min, max));
+                break;
             case 6:
                 AppendLatestRangeCases.Execute((min, max) => c.Int(min, max));
                 break;
