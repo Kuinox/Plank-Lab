@@ -55,6 +55,11 @@ on them.
   29 digits") even though every stored value came from a System.Decimal; Arrow reads them, and Plank's byte API does.
   By design, but it makes the decimal column of every Parquet.Net file unreadable through Plank's typed APIs; a per-value
   range check would accept them. Repro: any file from `fuzz/tools/foreign-parquetnet` (`reader-foreign-seeds/parquetnet-*`). Design/interop, medium.
+- **Encoders leak a scratch buffer when a pool rent fails** (RGL1 fault injection): `DeltaByteArrayEncoding` rents
+  its prefix- and suffix-length scratch buffers back to back before its try/finally (3 call sites), and
+  `AlpEncoding` rents the vector offsets (pages > 262,144 values) before renting the encoded buffer and page writer,
+  outside its try: when the second rent throws, the first buffer is never returned. Other encoders return everything;
+  the writer still faults cleanly. Repro: [`repros/encoder-scratch-leak-on-rent-failure/`](repros/encoder-scratch-leak-on-rent-failure/). Low.
 - Minor: a page of 2147479489..2147483647 bytes (legal) is refused with the pool's
   `ArgumentOutOfRangeException: Buffer length must be <= 2147479488 (minimumByteLength)` from the read API instead of
   a `NotSupportedException` like other oversize pages (HCK1, zero-filler pages near Int32.MaxValue; repro case B's cursor line).
