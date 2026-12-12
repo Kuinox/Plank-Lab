@@ -58,11 +58,15 @@ internal static class RowLifecycleCases
     {
         _runs++;
         var c = new Cur(data);
-        switch (c.Int(0, 4))
+        switch (c.Int(0, 5))
         {
             case 0: PipelineFixed(c); break;
             case 1: PipelineNullable(c); break;
             case 2: PipelineBinary(c); break;
+            case 3:
+                PlankRowApiFuzzTarget.RunNestedRowGroups(data.Length > 5 ? data[5..] : data,
+                    c.Bool() ? new LifetimeSurfaceCases.PoisonPool() : null);
+                break;
             default: Columns(c); break;
         }
     }

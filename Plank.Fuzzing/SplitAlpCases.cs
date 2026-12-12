@@ -26,7 +26,7 @@ internal static class SplitAlpCases
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"BSA1 runs={_runs} valuesChecked={_values} avx512={System.Runtime.Intrinsics.X86.Avx512F.IsSupported}");
+                $"BSA1 runs={_runs} valuesChecked={_values} mirrored={_mirrored} avx512={System.Runtime.Intrinsics.X86.Avx512F.IsSupported}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -80,10 +80,59 @@ internal static class SplitAlpCases
         return m / Math.Pow(10, digits);
     }
 
+    /// <summary>#300: every tier of the BSS slice decoders (generated verbatim copy, <see cref="BssMirror"/>; the
+    /// AVX-512 branch body only uses SSE2/AVX2 intrinsics) must equal the scalar tier for drawn totals, slice offsets and
+    /// lengths, including the payload's end.</summary>
+    static void MirrorTiers(Cur c)
+    {
+        for (var draw = 0; draw < 24; draw++)
+        {
+            var total = c.Pick(0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, c.Int(0, 300), c.Int(0, 5000));
+            var offset = total == 0 ? 0 : c.Pick(0, total, c.Int(0, total + 1), Math.Max(0, total - 16), Math.Max(0, total - 17));
+            var length = c.Pick(total - offset, c.Int(0, total - offset + 1), Math.Min(16, total - offset), Math.Min(17, total - offset));
+            var width = c.OneIn(2) ? 8 : 4;
+            // The payload ends exactly at the last lane: an over-read past it would leave the span.
+            var payload = new byte[total * width];
+            for (var i = 0; i < payload.Length; i++) payload[i] = c.Byte();
+            if (width == 8)
+            {
+                var reference = new ulong[length];
+                BssMirror.DecodeByteStreamSplitUInt64Slice(3, payload, total, offset, reference);
+                for (var tier = 0; tier < 3; tier++)
+                {
+                    var actual = new ulong[length + 1];
+                    actual[length] = 0xDEADBEEF;
+                    BssMirror.DecodeByteStreamSplitUInt64Slice(tier, payload, total, offset, actual.AsSpan(0, length));
+                    if (!actual.AsSpan(0, length).SequenceEqual(reference) || actual[length] != 0xDEADBEEF)
+                        Fail($"BSS 64-bit tier {tier} differs from scalar: total={total} offset={offset} length={length} first difference at " +
+                             $"{actual.Zip(reference).TakeWhile(p => p.First == p.Second).Count()}");
+                }
+            }
+            else
+            {
+                var reference = new int[length];
+                BssMirror.DecodeByteStreamSplitInt32Slice(3, payload, total, offset, reference);
+                // The 32-bit AVX-512 branch uses AVX-512 instructions (unlike the 64-bit one): only where supported.
+                for (var tier = System.Runtime.Intrinsics.X86.Avx512F.IsSupported ? 0 : 1; tier < 3; tier++)
+                {
+                    var actual = new int[length + 1];
+                    actual[length] = 0x5EADBEEF;
+                    BssMirror.DecodeByteStreamSplitInt32Slice(tier, payload, total, offset, actual.AsSpan(0, length));
+                    if (!actual.AsSpan(0, length).SequenceEqual(reference) || actual[length] != 0x5EADBEEF)
+                        Fail($"BSS 32-bit tier {tier} differs from scalar: total={total} offset={offset} length={length}");
+                }
+            }
+            _mirrored++;
+        }
+    }
+
+    static long _mirrored;
+
     internal static void Execute(ReadOnlySpan<byte> data)
     {
         _runs++;
         var c = new Cur(data);
+        MirrorTiers(c);
         var options = new ParquetWriterOptions
         {
             TargetDataPageSizeBytes = c.Pick(64u, 100u, 512u, 4096u, 1u << 20),
