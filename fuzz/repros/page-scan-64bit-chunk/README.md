@@ -26,6 +26,7 @@ Case A fails for every chunk longer than 4 GiB whose remaining length modulo 2^3
 page (HCK1 route: 32 of 80 random seeds); B and C need a single page whose header + payload exceeds Int32.MaxValue,
 which the format allows (only `compressed_page_size` is an i32) and which became reachable once chunks above 2 GiB were
 accepted. In C a crafted layout can also land the backwards jump on an earlier page boundary and rescan forever.
+Root cause: #296 wrote these lines when the chunk length was an `int`; #292 widened it to `long` afterwards.
 Fix direction: compute `remaining` and `pageSize` in `long` as `ParquetPageCursor.ReadPage` does.
 
 Found by the HCK1 route (`Plank.Fuzzing/HugeChunkCases.cs`, marker 0xCB), seeds `fuzz/corpus/hck1-*`.

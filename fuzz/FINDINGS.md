@@ -19,6 +19,8 @@ on them.
   scan offset backwards (wrapped, read at offset 2^64-2^31: `EndOfStreamException`; an aligned layout could rescan
   forever). Arrow reads all three files. Repro: [`repros/page-scan-64bit-chunk/`](repros/page-scan-64bit-chunk/)
   (virtual source + sparse files). Found by the new HCK1 route (32 of 80 random seeds).
+  Root cause: two fixes interacting. #296 rewrote these two lines for a then-`int` chunk length (bound check in
+  `uint`, unchecked `int pageSize`); #292, merged later, widened `chunkLength` to `long` without revisiting them.
 - **Logical reader refuses INDEX_PAGE, other paths skip it.** Unpruned `Column<T>`/`NestedColumn<T>` throw
   `NotSupportedException` ("Page type 'IndexPage' ... cannot be decoded") on a valid chunk with an INDEX_PAGE; Plank's
   page scan, its pruned reader (same file, same column) and the physical cursor skip it, as Arrow does.
