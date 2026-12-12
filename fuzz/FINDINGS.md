@@ -364,6 +364,12 @@ nanosecond range edges, TIME Min/Max, DATE Min/Max, DECIMAL(9..29) at +-(10^p-1)
 SerializedColumn<T?>: every in-range value round-trips (floored to ms/us, as pyarrow reads it back: same raw values),
 out-of-range nanosecond values are refused with a bare `OverflowException` ("Arithmetic operation resulted in an overflow",
 no column named: a note), DECIMAL(38) is refused for System.Decimal by design (row 13).
+Background campaign (2026-12-12 afternoon, ovh jobs <= 4 CPUs, scratch removed at exit; scripts
+`agents/delta/campaign/camp*.sh`, rotating seeds, normal and checked builds): MET1 1,038,000 inputs / 19.2M path checks
+(only the counted known extent-trust classes); structured mutator over the foreign + logical-limits seeds 520,000
+mutants and over writer-matrix seeds 8,900 mutants (only the open canary class and the known incomplete-#293 zero-length
+run; no PLANK-OOB on the checked build); RGL1 11,000 inputs (1,427 fault runs, 3 known encoder leaks, nothing else);
+CON1 42 inputs (486 concurrent writes / 279 reads byte-identical or exact). Later rotations are added below as they finish.
 Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
 throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
