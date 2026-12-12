@@ -30,7 +30,7 @@ public class KnownFindingsTests
     public async Task FixedFindingsAreNoLongerRecognised()
     {
         var all = KnownFindings.ParseIds("all");
-        await Assert.That(KnownFindings.AllIds).IsEquivalentTo(new[] { "writer-oom-memory-cap" });
+        await Assert.That(KnownFindings.AllIds).IsEquivalentTo(new[] { "writer-oom-memory-cap", "page-scan-32bit-chunk", "oversize-page-buffer" });
         await Assert.That(KnownFindings.Match(new InvalidOperationException("Row API round trip lost 'No more row slots are available.'"), all)).IsNull();
         await Assert.That(KnownFindings.Match(new InvalidOperationException(
             "written: statistics distinct_count differs from the values — row group 0, column 0 'x' (Int96, None, def=0, rep=0): distinct_count=0, actual=3"), all)).IsNull();
@@ -39,6 +39,25 @@ public class KnownFindingsTests
         await Assert.That(KnownFindings.Match(new OutOfMemoryException("Array dimensions exceeded supported range.",
             new InvalidOperationException("at DatasetWriter.Enqueue")), all, "reader")).IsNull();
         await Assert.That(KnownFindings.Match(new InvalidOperationException("boom"), all)).IsNull();
+    }
+
+    [Test]
+    public async Task OpenRound2FindingsAreRecognisedOnlyOnTheirRoute()
+    {
+        var all = KnownFindings.ParseIds("all");
+        await Assert.That(KnownFindings.Match(new InvalidOperationException(
+            "HCK1: OpenPages rg0 c0 threw CorruptParquetException: Page size exceeds the remaining column chunk. (boundary=4294967296)"), all))
+            .IsEqualTo("page-scan-32bit-chunk");
+        await Assert.That(KnownFindings.Match(new InvalidOperationException(
+            "HCK1: OpenPages rg0 c0 threw OverflowException: Arithmetic operation resulted in an overflow. (boundary=2147483648)"), all))
+            .IsEqualTo("page-scan-32bit-chunk");
+        await Assert.That(KnownFindings.Match(new InvalidOperationException(
+            "HCK1: values rg0 c0 threw ArgumentOutOfRangeException: Buffer length must be <= 2147479488. (Parameter 'minimumByteLength')"), all))
+            .IsEqualTo("oversize-page-buffer");
+        // The same exceptions outside HCK1, or another HCK1 failure, stay crashes.
+        await Assert.That(KnownFindings.Match(new Plank.CorruptParquetException("Page size exceeds the remaining column chunk."), all)).IsNull();
+        await Assert.That(KnownFindings.Match(new InvalidOperationException(
+            "HCK1: values rg0 c0: value 3 is 7, expected 0 (zero filler page at 4)"), all)).IsNull();
     }
 
     [Test]

@@ -23,6 +23,10 @@ internal static class KnownFindings
         "writer-oom-memory-cap",                // not a library finding: the writer target's drawn buffer options need a few GB;
                                                 // under a container memory cap (heap limit = 75%) a long-lived worker OOMs. Writer only:
                                                 // an OOM while reading an untrusted file would be a real finding.
+        "page-scan-32bit-chunk",                // open (round 2): PageMetadataReader.ScanPageLocations keeps 32-bit arithmetic after #292
+                                                // (repros/page-scan-64bit-chunk), as reported by the HCK1 route only.
+        "oversize-page-buffer",                 // open (round 2, minor): a legal page of 2147479489..2^31-1 bytes hits the pool's
+                                                // ArgumentOutOfRangeException, as reported by the HCK1 route only.
     ];
 
     static readonly HashSet<string> Enabled = Parse(Environment.GetEnvironmentVariable("PLANK_FUZZ_KNOWN_FINDINGS"));
@@ -76,6 +80,13 @@ internal static class KnownFindings
         {
             case "writer-oom-memory-cap":
                 return targetName == "writer" && Chain<OutOfMemoryException>();
+            case "page-scan-32bit-chunk":
+                return t.Contains("HCK1: OpenPages rg", StringComparison.Ordinal) &&
+                       (t.Contains("CorruptParquetException: Page size exceeds the remaining column chunk.", StringComparison.Ordinal) ||
+                        t.Contains("OverflowException: Arithmetic operation resulted in an overflow.", StringComparison.Ordinal));
+            case "oversize-page-buffer":
+                return t.Contains("HCK1: ", StringComparison.Ordinal) &&
+                       t.Contains("ArgumentOutOfRangeException: Buffer length must be <= 2147479488.", StringComparison.Ordinal);
             default:
                 return false;
         }

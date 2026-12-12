@@ -390,6 +390,9 @@ internal static class HugeChunkCases
         var dictionary = c.Int(0, 3) == 0;
         var offsetIndex = c.Bool();
         var columnIndex = offsetIndex && c.Bool();
+        // A PageLocation stores header + payload as an i32: pages above Int32.MaxValue only exist without an offset index.
+        if (offsetIndex)
+            pageTotal = Math.Min(pageTotal, int.MaxValue);
         // Zero filler: PLAIN data pages of zeros (every read path, rows beyond 2^31); otherwise INDEX_PAGE filler,
         // which readers skip (page scan, offset-index gap validation, physical cursor).
         var zeroFiller = c.Bool();
