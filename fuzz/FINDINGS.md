@@ -149,11 +149,11 @@ Sweep results on b822735 are recorded below as they come in.
   (int/uint/byte/ushort/long/ulong/float/double incl. -0 for +0/Guid/bytes) and the span overload on every present value,
   then probes at / just inside / just outside every page and row-group bound (+ NaN, +-0, is-null, not-null, is-NaN, = < <=
   > >=): row-group pruning on chunk statistics and page pruning through `ParquetPagePruner` (Column and NestedColumn scans,
-  offset-index row ranges) never lose a matching row. 68,000 inputs (67k files) in ovh jobs: **1.03M probes, 26.6M pages
-  and 1.0M row groups skipped, 22.7M Bloom checks, 187M matching rows, 0 faults**; 8,000 more on the checked-access build:
-  no PLANK-OOB. Positive control `PLANK_PTY1_SELFTEST=1` (an off-by-one equality rule) is reported on 24 of 26 kinds.
+  offset-index row ranges) never lose a matching row. 68,000 inputs (67k files; 60k normal build + 8k checked-access build,
+  no PLANK-OOB) in ovh jobs: **1.03M probes, 26.6M pages and 1.0M row groups skipped, 22.7M Bloom checks, 187M matching
+  rows, 0 faults**. Positive control `PLANK_PTY1_SELFTEST=1` (an off-by-one equality rule) is reported on 24 of 26 kinds.
   pyarrow 26.0.1 cross-check (`fuzz/tools/pty1-pyarrow.py`, `PLANK_PTY1_KEEP`): dataset filters (row-group pruning on Plank's
-  statistics) vs in-memory filtering at every bound on 6,344 Plank-written files, 216,630 filters: **0 mismatches**
+  statistics) vs in-memory filtering at every bound on 6,344 Plank-written files, 227,128 filters: **0 mismatches**
   (FLOAT16 and the UUID extension type are not filterable in pyarrow: skipped; ALP files unreadable by pyarrow).
   Observation, not Plank: pyarrow skips a row group with min == max == x for `v != x` although NaN rows (excluded from
   min/max by the specification) match; it does the same on files Arrow writes itself (36 occurrences, classified
