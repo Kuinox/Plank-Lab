@@ -313,6 +313,14 @@ public static class PlankWriterFuzzTarget
             return;
         }
 
+        if (data.Length >= 1 + TypedPruningCases.Magic.Length
+            && data[0] == TypedPruningCases.Marker
+            && data.Slice(1, TypedPruningCases.Magic.Length).SequenceEqual(TypedPruningCases.Magic))
+        {
+            TypedPruningCases.Execute(data[(1 + TypedPruningCases.Magic.Length)..]);
+            return;
+        }
+
         if (data.Length >= 1 + PagePrunerSurfaceCases.Magic.Length
             && data[0] == PagePrunerSurfaceCases.Marker
             && data.Slice(1, PagePrunerSurfaceCases.Magic.Length).SequenceEqual(PagePrunerSurfaceCases.Magic))

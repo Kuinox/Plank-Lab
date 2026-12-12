@@ -130,6 +130,10 @@ Sweep results on b822735 are recorded below as they come in.
     up to 2^32+3 rows) hit `OutOfMemoryException` in an 8 GiB pod (the driver itself holds ~1.7 GB of per-group arrays;
     resource limit, rerun with 24 GiB below). Scale `repro` cases: untruncated statistics, per-row-group retention,
     TIME(NANOS), Guid default, INT96 read-ahead all behave as fixed.
+- **NEW (low): BYTE_ARRAY DECIMAL with DELTA_LENGTH_BYTE_ARRAY / DELTA_BYTE_ARRAY is accepted, then
+  `Serialize(decimal[])` throws** `InvalidOperationException: Column 'd' expects 'ByteArray' values, but got
+  'System.Decimal'` (the delta byte-array encoders lack the decimal-to-bytes conversion PLAIN/RLE_DICTIONARY apply;
+  required and optional). Found by PTY1. Repro: [`repros/decimal-bytearray-delta-encodings/`](repros/decimal-bytearray-delta-encodings/).
 - Every other committed repro of an earlier finding replays clean through writer/reader/merger on the normal build, and
   the scale driver's `repro` cases (untruncated statistics, per-row-group retention, TIME(NANOS)) behave as fixed.
 
