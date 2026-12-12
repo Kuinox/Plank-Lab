@@ -148,6 +148,16 @@ required/optional x page sizes x 1-3 row groups, long binaries for #291): 360 se
 (IndexOutOfRange / ArgumentOutOfRange, and NestedColumn accepting what the flat path rejects), i.e. the still-open
 canary class (round2-findings #0/#1), reproduced on Plank-written INT32/INT64/FLOAT/DOUBLE dictionary columns with
 every codec and both page versions; binary/decimal dictionaries (the guarded `int` overload) never hit it.
+Concurrency at scale, CON1 (0xCF, `ConcurrencyCases.cs`): 2-6 pipeline writers at once (RowApiMaxParallelism
+1-16, GetRow + Append, jittering streams and onFlush callbacks, thread-pool pressure) and 2-6 row readers (WorkerCount
+1-16, read-ahead 0/1) on ONE shared default or poisoning pool, over RowFuzzWide (all primitives, unsigned, ALP, four
+decimal layouts, converter, Guid, temporal), RowFuzzWideNullable and RowFuzzDeep (lists/maps/structs); plus concurrent
+partitioned dataset writers with a second session appending into the existing partition files. Oracles: every concurrent
+output byte-identical to the single-threaded one, every row read back, Arrow full-value oracle on the reference and on
+every partition file, pool fully returned, 5-minute deadlock watchdog. First shard (20 inputs x 3 iterations: 255
+concurrent writes, 210 concurrent reads, 10 dataset partition files incl. appends): clean. HCK1 now also writes
+split-block bloom filters past 4 GiB (MightContain for every present value, also after merge/append) and runs every
+read path even when one fails: nothing beyond the #292 scan finding.
 Still open: the real AVX-512 run of #300
 (`fuzz/tools/avx512-bss-check.sh`; `agents/delta/campaign/avx512.sh` as a job on kuinox-desktop).
 
