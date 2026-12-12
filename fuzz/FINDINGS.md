@@ -115,6 +115,16 @@ The structured page mutator over 30 BSA1 BSS files (`PLANK_BSA1_BSS_ONLY=1 PLANK
 RGL1 2,000 (2.5M rows, 2,967 files), BSA1 1,000 (48M values, 24k tier comparisons) clean; HCK1 300: only the #292 scan
 findings (incl. 3 hits of case C). Open findings are known ids for AFL (`page-scan-32bit-chunk`, `oversize-page-buffer`,
 HCK1 signatures only; the INDEX_PAGE refusal is tolerated inside HCK1 unless `PLANK_HCK1_STRICT_INDEX_PAGES=1`).
+Overnight (2026-12-12, delta): HCK1 also merges (1-2 copies, offsets past 8 GiB) and appends the huge files into a
+sparse destination and re-checks the output, and reads them through the generated row reader; RGL1 also drives the
+nested pipeline `Append` (#303) against row-by-row bytes. Two more random shards (7,080 inputs: 3,660 RGL1 incl. 520
+nested-append runs, 2,240 BSA1 / 112M values, 180 HCK1 incl. 80 merged/appended outputs): only the known findings.
+Fix-sibling review with no new defect: #278 (read-ahead binding copy), #281, #283, #289-#291 (statistics; FullValueOracle
+checks the column index), #294 (single nested level decoder), #295, #298, #299, #303x#306 (discarded Append rows are fully
+cleared), #304x#218 (retained latest-row-group values cleared after use, repeated columns refused). Observation, not
+reproduced: SchemaElement field 7 (scale) resets an earlier field 8 (precision), so out-of-id-order fields would lose
+the precision (writers emit fields in id order). Still open: the real AVX-512 run of #300
+(`fuzz/tools/avx512-bss-check.sh`; `agents/delta/campaign/avx512.sh` as a job on kuinox-desktop).
 
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
 
