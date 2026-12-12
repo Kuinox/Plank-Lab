@@ -27,7 +27,7 @@ internal static class HugeChunkCases
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"HCK1 runs={_runs} virtualBytesServed={_bytesServed} indexPageRefusals={_indexPageRefusals} merges={_merges} appends={_appends} outputsChecked={_outputsChecked} rowReads={_rowReads}");
+                $"HCK1 runs={_runs} virtualBytesServed={_bytesServed} indexPageRefusals={_indexPageRefusals} merges={_merges} appends={_appends} outputsChecked={_outputsChecked} rowReads={_rowReads} bloomChecks={_bloomChecks}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -244,6 +244,10 @@ internal static class HugeChunkCases
         public bool HasIndexPages => Pages.Any(p => p.Kind == PageKind.Index);
         /// <summary>Written by Plank (appender): only its values are known, not its page layout.</summary>
         public bool ValuesOnly;
+        /// <summary>Hand-written split-block bloom filter (offset, length) or null.</summary>
+        public (long Offset, int Length)? Bloom;
+        public IEnumerable<long> PresentValues => Pages.Where(p => p.Kind == PageKind.Data)
+            .SelectMany(p => p.Zeros > 0 ? new long[] { 0 } : p.Values);
 
         public ExpectedChunk MovedTo(long start)
         {
@@ -251,7 +255,7 @@ internal static class HugeChunkCases
             var moved = new ExpectedChunk
             {
                 Start = start, Length = Length, Dictionary = Dictionary, DictionaryEncoded = DictionaryEncoded,
-                ValuesOnly = ValuesOnly,
+                ValuesOnly = ValuesOnly, Bloom = Bloom,
             };
             foreach (var p in Pages)
                 moved.Pages.Add(new ExpectedPage
@@ -563,6 +567,22 @@ internal static class HugeChunkCases
             }
         }
 
+        // Split-block bloom filters (spec: xxHash64 of the PLAIN value, 8 salted bits per 32-byte block), after the
+        // page indexes, so past 4 GiB in huge files.
+        if (c.Int(0, 3) == 0)
+            foreach (var (chunks, _) in rowGroups)
+                foreach (var chunk in chunks)
+                {
+                    var blocks = 1 << c.Int(0, 8);
+                    var bitset = new byte[blocks * 32];
+                    foreach (var v in chunk.PresentValues.Distinct())
+                        BloomInsert(bitset, v);
+                    var header = new Thrift().BeginElement().I32(1, bitset.Length)
+                        .Begin(2).Begin(1).End().End().Begin(3).Begin(1).End().End().Begin(4).Begin(1).End().End().End().ToArray();
+                    chunk.Bloom = (b.Position, header.Length + bitset.Length);
+                    b.Add([.. header, .. bitset], header.Length + bitset.Length);
+                }
+
         var columnCount = secondColumn ? 2 : 1;
         var footer = new Thrift().BeginElement();
         footer.I32(1, 1);
@@ -588,6 +608,8 @@ internal static class HugeChunkCases
                 footer.I32(4, 0).I64(5, chunk.ValueCount).I64(6, chunk.Length).I64(7, chunk.Length).I64(9, firstData);
                 if (chunk.DictionaryEncoded)
                     footer.I64(11, chunk.Start);
+                if (chunk.Bloom is { } bloom)
+                    footer.I64(14, bloom.Offset).I32(15, bloom.Length);
                 footer.End();
                 if (indexes.TryGetValue((g, col), out var ix))
                 {
@@ -725,7 +747,52 @@ internal static class HugeChunkCases
         _outputsChecked++;
     }
 
-    static long _outputsChecked, _rowReads;
+    static long _outputsChecked, _rowReads, _bloomChecks;
+
+    static readonly uint[] Salt = [0x47b6137b, 0x44974d91, 0x8824ad5b, 0xa2b7289d, 0x705495c7, 0x2df1424b, 0x9efc4947, 0x5c6bfb31];
+
+    static void BloomInsert(byte[] bitset, long value)
+    {
+        var hash = System.IO.Hashing.XxHash64.HashToUInt64(BitConverter.GetBytes(value));
+        var blocks = (ulong)(bitset.Length / 32);
+        var block = (int)(((hash >> 32) * blocks) >> 32);
+        var key = (uint)hash;
+        for (var i = 0; i < 8; i++)
+        {
+            var bit = (key * Salt[i]) >> 27;
+            var at = block * 32 + i * 4;
+            var word = BinaryPrimitives.ReadUInt32LittleEndian(bitset.AsSpan(at)) | (1u << (int)bit);
+            BinaryPrimitives.WriteUInt32LittleEndian(bitset.AsSpan(at), word);
+        }
+    }
+
+    /// <summary>Every present value must be reported as possibly contained by Plank's bloom filter reader.</summary>
+    static void CheckBloom(IParquetReadSource source, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, string where)
+    {
+        using var physical = new ParquetFileReader();
+        physical.Reset(source);
+        for (var g = 0; g < rowGroups.Count; g++)
+        for (var col = 0; col < rowGroups[g].Chunks.Length; col++)
+        {
+            var chunk = rowGroups[g].Chunks[col];
+            if (chunk.Bloom is null)
+                continue;
+            try
+            {
+                using var bloom = physical.OpenBloomFilter(g, col);
+                foreach (var v in chunk.PresentValues.Distinct())
+                {
+                    _bloomChecks++;
+                    if (!bloom.MightContain(v))
+                        Fail($"bloom rg{g} c{col}: present value {v} reported absent ({where})");
+                }
+            }
+            catch (Exception e) when (!e.Message.StartsWith("HCK1", StringComparison.Ordinal))
+            {
+                Fail($"bloom rg{g} c{col} threw {e.GetType().Name}: {e.Message} ({where})");
+            }
+        }
+    }
 
     /// <summary>The generated row reader (page cursor + read-ahead workers) over every row group.</summary>
     static void CheckRows(Cur c, IParquetReadSource source, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, string where)
@@ -870,7 +937,21 @@ internal static class HugeChunkCases
 
     static void Check(Cur c, IParquetReadSource source, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, string where)
     {
+        // Every read path runs even when an earlier one fails (a known finding must not hide the others);
+        // the first failure is reported once all have run.
+        Exception? first = null;
+        void Step(Action step)
+        {
+            try { step(); }
+            catch (Exception e)
+            {
+                if (first is null) first = e;
+                else Console.Error.WriteLine($"HCK1-ALSO\t{e.GetType().Name}\t{e.Message.Replace('\n', ' ')}");
+            }
+        }
         // 1. Page metadata (offset index, or the page-location scan without one).
+        Step(() =>
+        {
         using (var reader = new ParquetReader())
         {
             reader.Reset(source);
@@ -907,28 +988,45 @@ internal static class HugeChunkCases
                 }
             }
         }
+        });
 
         // 2. Logical values through the unpruned page cursor.
+        Step(() =>
+        {
         using (var reader = new ParquetReader())
         {
             reader.Reset(source);
             CheckValues(reader, rowGroups, null, where + " unpruned");
         }
+        });
 
         // 3. A page pruner selecting a drawn subset of data pages of column a.
         var keepMask = c.Int(0, 1 << 16);
+        Step(() =>
+        {
         using (var reader = new ParquetReader())
         {
             var mask = keepMask;
             reader.Reset(source, (in ParquetDataPageMetadata page) => page.PageOrdinal >= 16 || (mask >> page.PageOrdinal & 1) != 0);
             CheckValues(reader, rowGroups, keepMask, where + $" pruned mask={keepMask:x}");
         }
+        });
+
+        Step(() =>
+        {
+        CheckBloom(source, rowGroups, where);
+        });
 
         // 4. The generated row reader, on a third of the inputs (one row at a time: slow for GiB of filler).
+        Step(() =>
+        {
         if (c.Int(0, 3) == 0)
             CheckRows(c, source, rowGroups, where);
+        });
 
         // 5. Physical page cursor: every page, in order, with its header and payload.
+        Step(() =>
+        {
         using (var physical = new ParquetFileReader())
         {
             physical.Reset(source);
@@ -980,6 +1078,9 @@ internal static class HugeChunkCases
                     Fail($"cursor rg{g} c{col}: {i} pages, expected {expected.Count} ({where})");
             }
         }
+        });
+        if (first is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
 
     static long _indexPageRefusals;
