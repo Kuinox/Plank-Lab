@@ -201,6 +201,14 @@ offset-index, column-index, num_values, num_rows, file_offset and bloom lie is e
 two findings above come from chunk-extent lies. Observation (not counted as a finding): a data_page_offset pointing into
 another column's chunk makes the column readers decode that chunk's bytes (Arrow does the same; only a cross-chunk
 overlap check could tell); the raw page cursor likewise reads whatever extent the footer declares.
+TRN1 (0xD1, #291 truncated bounds): 3,000 inputs, 2,964 files / 48,642 column-index pages vs Arrow, 11,924 pruning
+probes (equality and range predicates on the page and chunk bounds, 130k pages pruned): no matching row ever lost and
+every inexact bound on the correct side; findings only the two interop rows above (FLBA truncation counted as known,
+`PLANK_TRN1_STRICT=1` reports it). Scale probes (dictionary fallback / huge NDV): 2M distinct 50-200-byte strings,
+3M rows switching from 1,000 to millions of distinct values mid-chunk, 1.2M distinct 1 KB strings (1.2 GB file): Plank
+read-back exact, pyarrow digests identical, fallback declared correctly (PLAIN / PLAIN+RLE_DICTIONARY), 4 MB bloom
+filters checked with an independent SBBF/xxHash64 implementation: 0 of 5M present values missing, 0.02-0.10% false
+positives.
 Real AVX-512 run of #300 (kuinox-desktop, `Avx512F.IsSupported` true, 2026-12-12): 3,000 BSA1 inputs through the
 64-bit BYTE_STREAM_SPLIT AVX-512 loop and the 32-bit AVX-512 branch: 140M values checked across the three read APIs,
 34M vs Arrow, 72k tier comparisons (all tiers natively), 3,000 spec ALP files + 1,475 mutants: 0 faults. (The
