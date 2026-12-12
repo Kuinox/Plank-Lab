@@ -85,6 +85,16 @@ Sweep results on b822735 are recorded below as they come in.
   `LGR1` external-source route accept a rejection only when Plank's reader independently rejects the embedded
   (mutated) file, and `LGR1` compares the append with the values Plank read from the source (a mutated value in the
   fixture was reported as "Replacement-offset append changed values").
+- Sweep coverage so far (ovh jobs, results in `agents/sweep/results/` of the shared workspace, not committed): every
+  committed seed directory (8,656 reader inputs, 1,463 writer, 1,284 merger) plus 3,000/1,500/1,500 fresh mutants through
+  the normal build, the checked-access build (default = AVX2, SSE, scalar tiers) and the guard build (end mode). Reader
+  side: only the two items above (canary + #293). Writer side: only harness drift (fixed in d04d533), delta's HCK1
+  findings and the segment-table OOM. Structured page mutator (twin-path + Arrow oracles): ~120k mutants on the normal
+  build and ~70k on the checked build so far: every one of the ~450 SFINDINGs and all 33 checked-build deaths
+  (PLANK-OOB at `ColumnChunkReader.cs:3941/3943/3952/4113`, all inside `DecodeDictionaryLiteralIndexes*` called from the
+  generic `DecodeDictionaryIndexesIntoBuffer<T>`) are the canary (`hybrid-overflow` on dictionary-index streams) or the
+  #293 empty literal run (`v2-level-lengths` / `values-havoc` shifting the index stream to bit width 0 + header `0x01`),
+  re-found independently ~20 times. No other class.
 - Every other committed repro of an earlier finding replays clean through writer/reader/merger on the normal build, and
   the scale driver's `repro` cases (untruncated statistics, per-row-group retention, TIME(NANOS)) behave as fixed.
 
