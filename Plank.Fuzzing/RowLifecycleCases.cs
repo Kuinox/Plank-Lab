@@ -29,7 +29,7 @@ internal static class RowLifecycleCases
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"RGL1 runs={_runs} rows={_rows} appends={_appends} files={_files} rowGroups={_groups} nestedAppendRuns={_nestedAppends} appendRangeRuns={AppendLatestRangeCases.Runs} appendRangeDisagreements={AppendLatestRangeCases.Disagreements} faultRuns={FaultInjectionCases.Runs} faultsFired={FaultInjectionCases.Fired} faultFree={FaultInjectionCases.Clean} writesAfterFault={FaultInjectionCases.AfterFault}");
+                $"RGL1 runs={_runs} rows={_rows} appends={_appends} files={_files} rowGroups={_groups} nestedAppendRuns={_nestedAppends} appendRangeRuns={AppendLatestRangeCases.Runs} appendRangeDisagreements={AppendLatestRangeCases.Disagreements} faultRuns={FaultInjectionCases.Runs} faultsFired={FaultInjectionCases.Fired} faultFree={FaultInjectionCases.Clean} writesAfterFault={FaultInjectionCases.AfterFault} knownEncoderLeaks={FaultInjectionCases.KnownLeaks}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)

@@ -94,6 +94,12 @@ internal static class LifetimeSurfaceCases
         int _rented, _returned;
 
         public int Outstanding { get { lock (_gate) return _live.Count; } }
+        /// <summary>Record the stack of every rent, so a leak can name the code that rented the buffer.</summary>
+        public bool TrackSites;
+        public static bool TraceRents = Environment.GetEnvironmentVariable("PLANK_POOL_TRACE") == "1";
+        readonly Dictionary<nint, string> _stacks = [];
+        public IEnumerable<string> OutstandingSites() { lock (_gate) return _live.Keys.Select(k => _stacks.TryGetValue(k, out var st) ? st : "").ToArray(); }
+        public string OutstandingStacks() { lock (_gate) return string.Join("\n----\n", _live.Keys.Select(k => $"len={_live[k]}\n" + (_stacks.TryGetValue(k, out var st) ? st : "?"))); }
         public int Rented => _rented;
 
         public ParquetBuffer Rent(uint minimumByteLength)
@@ -112,6 +118,7 @@ internal static class LifetimeSurfaceCases
             {
                 _live[allocation] = length;
                 _rented++;
+                if (TraceRents || TrackSites) _stacks[allocation] = Environment.StackTrace;
             }
 
             return ParquetBuffer.Create(allocation, total, PayloadOffset, length, Return);
@@ -124,6 +131,7 @@ internal static class LifetimeSurfaceCases
                 if (!_live.Remove(allocation, out var length))
                     throw new InvalidOperationException("PoisonPool: an allocation was returned twice or was never rented.");
                 _returned++;
+                _stacks.Remove(allocation);
                 // Poison the payload and keep the memory: a later read of a returned buffer sees 0xDD, not recycled data.
                 Fill(allocation, PayloadOffset, length, Dead);
                 for (var i = 0; i < Guard; i++)

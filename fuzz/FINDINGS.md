@@ -311,6 +311,20 @@ mirror tiers.) MET1 scale: 220,000 inputs / 3.9M path checks (ovh: 170k; kuinox-
 classes (one harness crash on the desktop shard: a deferred "offset index into the footer" lie indexing an entry a later
 "oi-drop" lie removed; fixed). CON1 concurrency totals: 2,405 concurrent writes byte-identical to serial, 1,788 concurrent
 reads: clean.
+Failure paths of the new write code (RGL1 "faults" kind, `Plank.Fuzzing/FaultInjectionCases.cs`): an IOException or a
+short write (half the bytes land) at the Nth stream write, a pool `Rent` failure at the Nth rent, or a throwing onFlush
+callback / dataset route, during the parallel pipeline writer (Append batches mixed with GetRow, parallelism 1-16,
+capacity 1-600), the per-row-group writer over several row groups (#304), the dataset writer and a nested pipeline writer
+(lists/maps/records, #306), under a 120 s watchdog and a poisoning pool. ~4,950 fault runs (2,750 faults fired, 2,200
+fault-free): every fault surfaced with the injected exception in its chain, no hang, no double return, nothing written to
+the stream after the fault, every fault-free file and every fresh writer on the same pool afterwards read back exactly;
+one library finding, the encoder scratch leak above (counted as `knownEncoderLeaks` unless `PLANK_RGL1_STRICT_FAULTS=1`).
+RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
+diagnostics, 0 generator crashes or uncompilable output); new route 3 writes Append (#303) batches mixed with GetRow
+into a scratch stream (rows reversed), Resets the completed writer to the real stream and writes them again (#306
+recycled slots), and requires the file to be byte-identical to one-by-one GetRow on a fresh writer when every column
+is assigned (#303's contract). 43,000 RRS1 inputs (10,682 through route 3, 2,864 byte-identity comparisons) + 1,500
+RRD1 dataset inputs, all through Arrow and the generated reader: 0 faults.
 
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
 
