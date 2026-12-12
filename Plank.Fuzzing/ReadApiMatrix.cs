@@ -465,13 +465,20 @@ public static class ReadApiMatrix
         }
     }
 
-    static RowApiColumnDescriptor PhysicalDescriptor(LeafColumn leaf, string name) => leaf.PhysicalType switch
+    // Optional columns need the nullable form: a non-nullable descriptor on a column with nulls is refused
+    // (NotSupportedException), which used to cancel the whole row-reader pass of every file with such a column.
+    static RowApiColumnDescriptor PhysicalDescriptor(LeafColumn leaf, string name) => (leaf.PhysicalType, leaf.MaxDefinitionLevel > 0) switch
     {
-        ParquetPhysicalType.Boolean => new RowApiColumnDescriptor<bool>(name, leaf),
-        ParquetPhysicalType.Int32 => new RowApiColumnDescriptor<int>(name, leaf),
-        ParquetPhysicalType.Int64 => new RowApiColumnDescriptor<long>(name, leaf),
-        ParquetPhysicalType.Float => new RowApiColumnDescriptor<float>(name, leaf),
-        ParquetPhysicalType.Double => new RowApiColumnDescriptor<double>(name, leaf),
+        (ParquetPhysicalType.Boolean, false) => new RowApiColumnDescriptor<bool>(name, leaf),
+        (ParquetPhysicalType.Boolean, true) => new RowApiColumnDescriptor<bool?>(name, leaf),
+        (ParquetPhysicalType.Int32, false) => new RowApiColumnDescriptor<int>(name, leaf),
+        (ParquetPhysicalType.Int32, true) => new RowApiColumnDescriptor<int?>(name, leaf),
+        (ParquetPhysicalType.Int64, false) => new RowApiColumnDescriptor<long>(name, leaf),
+        (ParquetPhysicalType.Int64, true) => new RowApiColumnDescriptor<long?>(name, leaf),
+        (ParquetPhysicalType.Float, false) => new RowApiColumnDescriptor<float>(name, leaf),
+        (ParquetPhysicalType.Float, true) => new RowApiColumnDescriptor<float?>(name, leaf),
+        (ParquetPhysicalType.Double, false) => new RowApiColumnDescriptor<double>(name, leaf),
+        (ParquetPhysicalType.Double, true) => new RowApiColumnDescriptor<double?>(name, leaf),
         _ => new RowApiColumnDescriptor<byte[]>(name, leaf),
     };
 

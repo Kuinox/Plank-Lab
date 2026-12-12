@@ -64,6 +64,11 @@ on them.
   `TIMESTAMP(NANOS)` truncates toward zero (raw / 100, deliberate per a code comment), INT96 floors; the same instant
   reads one tick apart (-1 ns is the epoch itself from INT64, 1969-12-31 23:59:59.9999999 from INT96 and pyarrow).
   Repro: [`repros/nanosecond-rounding-int64-vs-int96/`](repros/nanosecond-rounding-int64-vs-int96/). Low.
+- **NestedColumn<decimal> refuses FIXED_LEN_BYTE_ARRAY decimals** (read-API refusal log over the foreign seeds):
+  NotSupportedException for every FLBA/BYTE_ARRAY DECIMAL in a list/map/struct (Plank's own documented decimal
+  mapping, pyarrow's and DuckDB's default) while the flat Column<decimal?> reads them and NestedColumn<decimal> reads
+  INT32/INT64 decimals (`TryDecodeNestedPageIntoNative` has no bytes-to-decimal path).
+  Repro: [`repros/nested-decimal-fixed-len-refused/`](repros/nested-decimal-fixed-len-refused/). Low-medium.
 - Minor: a page of 2147479489..2147483647 bytes (legal) is refused with the pool's
   `ArgumentOutOfRangeException: Buffer length must be <= 2147479488 (minimumByteLength)` from the read API instead of
   a `NotSupportedException` like other oversize pages (HCK1, zero-filler pages near Int32.MaxValue; repro case B's cursor line).
@@ -711,6 +716,13 @@ hit inputs replays clean on its tier. AVX-512 is untested (no AVX-512 machine up
 twin-path reader target) and AFL workers `cw-chk`/`cr-chk`/`cr-chk2` on the fixed checked targets.
 
 ## Fuzz-harness defects (fixed)
+
+- Read-API matrix (2026-12-12, delta): for columns not accepted as the probed CLR type the row-reader pass used
+  non-nullable physical descriptors (`RowApiColumnDescriptor<int>` etc.) even on optional columns; Plank refuses a
+  non-nullable read of a column with nulls (NotSupported), and the matrix treats every refusal as allowed, so the whole
+  row-reader pass of every file with such a column was silently skipped. Fixed (nullable descriptors for optional
+  columns): on the 135 logical-limits files row-reader passes 274 -> 306 and that refusal class 32 -> 0; refusals are
+  now loggable per API with `PLANK_MATRIX_REFUSALS=<file>`.
 
 - `WCD1` mode 6 (external LZ4 payloads, `WriterCodecLz4Cases.Lz4ExternalPayload`): "pristine" was decided by the payload CRC only, but the
   input also carries the declared original length and the expected SHA-256. AFL mutated those header fields (195 inputs in 5 minutes:
