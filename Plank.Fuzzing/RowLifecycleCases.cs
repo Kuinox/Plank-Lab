@@ -23,13 +23,13 @@ internal static class RowLifecycleCases
     internal const byte Marker = 0xCC;
     internal static ReadOnlySpan<byte> Magic => "RGL1"u8;
 
-    static long _runs, _rows, _appends, _files, _groups;
+    static long _runs, _rows, _appends, _files, _groups, _nestedAppends;
 
     static RowLifecycleCases()
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"RGL1 runs={_runs} rows={_rows} appends={_appends} files={_files} rowGroups={_groups}");
+                $"RGL1 runs={_runs} rows={_rows} appends={_appends} files={_files} rowGroups={_groups} nestedAppendRuns={_nestedAppends}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -58,8 +58,12 @@ internal static class RowLifecycleCases
     {
         _runs++;
         var c = new Cur(data);
-        switch (c.Int(0, 5))
+        switch (c.Int(0, 6))
         {
+            case 5:
+                _nestedAppends++;
+                PlankRowApiFuzzTarget.RunNestedAppend(data.Length > 5 ? data[5..] : data);
+                break;
             case 0: PipelineFixed(c); break;
             case 1: PipelineNullable(c); break;
             case 2: PipelineBinary(c); break;
