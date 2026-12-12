@@ -21,7 +21,7 @@ Prints one line per disagreement and a summary.
 import json, sys, os, decimal, collections
 
 d, plank_path = sys.argv[1], sys.argv[2]
-import pyarrow as pa, pyarrow.parquet as pq
+import pyarrow as pa, pyarrow.parquet as pq, pyarrow.compute
 
 TICKS_MIN, TICKS_MAX = -621355968000000000, 2534023007999999999   # DateTime.MinValue/MaxValue - epoch, in ticks
 DAY_TICKS = 864000000000
@@ -122,11 +122,29 @@ for (fname, column), apis in sorted(plank.items()):
     path = os.path.join(d, fname)
     # pyarrow reads INT96 as nanoseconds by default, which overflows int64 past 2262: read the year-9999 file in us
     pf = pq.ParquetFile(path, coerce_int96_timestamp_unit="us" if "int96-us" in fname else None)
-    if column not in pf.schema_arrow.names:
-        stats["nested-skipped"] += 1
-        continue
+    nested = column not in pf.schema_arrow.names
     try:
-        col = pf.read(columns=[column]).column(0).combine_chunks()
+        if nested:
+            # nested leaf: walk the path (list -> flatten, struct -> field, map -> keys/items); Plank's NestedColumn<T>
+            # returns present values only, so nulls are dropped on both sides
+            parts = column.split(".")
+            col = pf.read(columns=[parts[0]]).column(0).combine_chunks()
+            for part in parts[1:]:
+                t = col.type
+                if pa.types.is_map(t):
+                    col = col.keys if part == "key" else col.items if part == "value" else col
+                elif pa.types.is_list(t) or pa.types.is_large_list(t):
+                    col = col.flatten() if part in ("list", "element", "item", "array") and not (pa.types.is_list(col.type) and part != "list") else col
+                    if part == "list": col = col
+                elif pa.types.is_struct(t):
+                    if part in [t.field(i).name for i in range(t.num_fields)]:
+                        col = col.field(part) if col.null_count == 0 else pa.compute.struct_field(col, part)
+            if pa.types.is_list(col.type):
+                col = col.flatten()
+            col = col.drop_null()
+            stats["nested-compared"] += 1
+        else:
+            col = pf.read(columns=[column]).column(0).combine_chunks()
     except Exception as e:
         stats["pyarrow-error"] += 1
         # pyarrow cannot read it: Plank values are unchecked, refusals are fine

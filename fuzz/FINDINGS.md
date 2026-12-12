@@ -329,7 +329,7 @@ at int64 min/max, 0001/9999, pre-1970, INT96 at the ns range ends and at 9999 (u
 at 0 / last tick / outside the day, UUID all-zero/all-FF, FLOAT16 extremes, INT8..UINT64 limits, DURATION; DuckDB
 HUGEINT/UHUGEINT (written as DOUBLE), DECIMAL(38,0/10/38) incl. +-79228162514264337593543950335/6, TIMESTAMP/_S/_MS/_NS/TZ
 at their ranges and +-infinity, DATE +-infinity, TIME 24:00:00, TIMETZ, UUID, INTERVAL, unsigned/signed limits, nested;
-V1/V2/ZSTD; 135 files, 125 <= 8 KB as `reader-foreign-seeds/limits-*`). `fuzz/tools/logical-limits-check` reads every
+V1/V2/ZSTD; 135 files, all <= 8 KB, as `reader-foreign-seeds/limits-*`). `fuzz/tools/logical-limits-check` reads every
 leaf through Column<T?> / NestedColumn<T> as int/long/double/float, DateTime, DateTimeOffset, DateOnly, TimeOnly,
 TimeSpan, decimal, Guid, ulong, uint, Half, Int128, and `logical-limits-compare.py` derives each expected value from
 pyarrow by the spec: 630 values equal, every out-of-CLR-range value refused with CorruptParquetException ("outside the
@@ -342,6 +342,11 @@ reads it; NotSupported would describe it better); DuckDB V2 DELTA_BINARY_PACKED 
 past int32) are refused by Plank ("minimum delta exceeds the supported maximum") and by Arrow ("InitBlock EOF") alike;
 Guid on an INT32/INT64 column is refused with the misleading "contains variable-length bytes and must be read as
 'System.Byte'".
+Writer side (`fuzz/tools/logical-limits-writer`): DateTime/DateTimeOffset Min/Max, pre-1970 sub-unit ticks, the
+nanosecond range edges, TIME Min/Max, DATE Min/Max, DECIMAL(9..29) at +-(10^p-1) and +-decimal.MaxValue, UUID through
+SerializedColumn<T?>: every in-range value round-trips (floored to ms/us, as pyarrow reads it back: same raw values),
+out-of-range nanosecond values are refused with a bare `OverflowException` ("Arithmetic operation resulted in an overflow",
+no column named: a note), DECIMAL(38) is refused for System.Decimal by design (row 13).
 Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
 throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
