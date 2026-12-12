@@ -52,6 +52,9 @@ public class KnownFindingsTests
             "HCK1: OpenPages rg0 c0 threw OverflowException: Arithmetic operation resulted in an overflow. (boundary=2147483648)"), all))
             .IsEqualTo("page-scan-32bit-chunk");
         await Assert.That(KnownFindings.Match(new InvalidOperationException(
+            "HCK1: OpenPages rg0 c0 threw EndOfStreamException: virtual read [18446744071562068298, +1) beyond 4294908672"), all))
+            .IsEqualTo("page-scan-32bit-chunk");
+        await Assert.That(KnownFindings.Match(new InvalidOperationException(
             "HCK1: values rg0 c0 threw ArgumentOutOfRangeException: Buffer length must be <= 2147479488. (Parameter 'minimumByteLength')"), all))
             .IsEqualTo("oversize-page-buffer");
         // The same exceptions outside HCK1, or another HCK1 failure, stay crashes.

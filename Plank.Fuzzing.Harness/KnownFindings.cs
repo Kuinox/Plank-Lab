@@ -83,7 +83,9 @@ internal static class KnownFindings
             case "page-scan-32bit-chunk":
                 return t.Contains("HCK1: OpenPages rg", StringComparison.Ordinal) &&
                        (t.Contains("CorruptParquetException: Page size exceeds the remaining column chunk.", StringComparison.Ordinal) ||
-                        t.Contains("OverflowException: Arithmetic operation resulted in an overflow.", StringComparison.Ordinal));
+                        t.Contains("OverflowException: Arithmetic operation resulted in an overflow.", StringComparison.Ordinal) ||
+                        // case C: the wrapped page size sends the scan offset below zero (read at 2^64 - ~2^31)
+                        t.Contains("EndOfStreamException: virtual read [184467440715", StringComparison.Ordinal));
             case "oversize-page-buffer":
                 return t.Contains("HCK1: ", StringComparison.Ordinal) &&
                        t.Contains("ArgumentOutOfRangeException: Buffer length must be <= 2147479488.", StringComparison.Ordinal);

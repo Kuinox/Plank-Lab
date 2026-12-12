@@ -99,7 +99,10 @@ New routes, all clean on b822735 apart from the findings above: **HCK1** 0xCB (h
 SerializedColumn reuse across groups/files/threads incl. nested, poisoning pool; #303/#304/#306), **BSA1** 0xCE
 (BSS/ALP round trips over drawn lengths, nulls, pages, bit widths, exceptions; three read APIs + Arrow; #300/#301).
 The structured page mutator over 30 BSA1 BSS files (`PLANK_BSA1_BSS_ONLY=1 PLANK_BSA1_DUMP=<dir>`): 4,644 mutants,
-0 findings.
+0 findings. Checked-access build over the BSA1/RGL1/HCK1 seeds: 0 `PLANK-OOB`. Random sweep (3,300 fresh inputs):
+RGL1 2,000 (2.5M rows, 2,967 files), BSA1 1,000 (48M values, 24k tier comparisons) clean; HCK1 300: only the #292 scan
+findings (incl. 3 hits of case C). Open findings are known ids for AFL (`page-scan-32bit-chunk`, `oversize-page-buffer`,
+HCK1 signatures only; the INDEX_PAGE refusal is tolerated inside HCK1 unless `PLANK_HCK1_STRICT_INDEX_PAGES=1`).
 
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
 
