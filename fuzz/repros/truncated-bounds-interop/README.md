@@ -14,3 +14,13 @@ look at metadata crash on Plank's files. parquet-java's truncator cuts UTF-8 str
 Fix direction: do not truncate FIXED_LEN_BYTE_ARRAY bounds (or omit them / write them only when <= 4096), and cut
 STRING bounds at a UTF-8 code-point boundary (for max: increment the last whole code point).
 Found by the TRN1 route (`Plank.Fuzzing/TruncationCases.cs`) through the Arrow full-value oracle and its UTF-8 counter.
+
+Other readers (round-2 probe, the same shapes plus a BYTE_ARRAY all-0xFF / 0xFF-carry case):
+
+| File | Plank (own reader) | ParquetSharp 24 (Arrow C++) | Parquet.Net 6.0.3 |
+|---|---|---|---|
+| FLBA(5000) | chunk + every column-index bound 4096 B, exact=false | `ParquetException: Unexpected end of stream` on `.Statistics` (managed; pyarrow aborts the process) | statistics min/max null |
+| STRING cut mid code point | min 4096 B exact=false; column-index bounds exact=false | reads | **min decoded with U+FFFD**, which sorts after the real code point, so its min is *greater* than the column's real min (wrong side for pruning) |
+| BYTE_ARRAY all 0xFF / 0xFF carry | max kept whole when no byte can be incremented (exact=true); carry gives a correct 4000-byte upper bound | reads | reads |
+
+Plank's own pruning over these bounds is correct (TRN1: 11,924 equality/range probes, no matching row lost).

@@ -45,6 +45,10 @@ on them.
   than the type length; pyarrow reads the data but **aborts the process** (C++ terminate, "Unexpected end of stream") on
   any access to the chunk metadata or a filtered dataset read. STRING bounds are cut mid-codepoint (invalid UTF-8):
   pyarrow's `.statistics.min` raises UnicodeDecodeError. Repro: [`repros/truncated-bounds-interop/`](repros/truncated-bounds-interop/). High (FLBA), low (STRING).
+- **No dictionary byte budget: a dictionary over Int32.MaxValue bytes throws OverflowException** (scale probe): the
+  default strategy only drops a dictionary on the distinct ratio, so 450k distinct 5 KB values (each 4x) build a 2.25 GB
+  dictionary page and `PlainEncoding.WriteRequiredByteArrayPayloads` throws OverflowException (file left at 4 bytes);
+  1.9 GB still works (Plank and pyarrow read it back). Repro: [`repros/dictionary-page-over-int-max/`](repros/dictionary-page-over-int-max/). Medium.
 - Minor: a page of 2147479489..2147483647 bytes (legal) is refused with the pool's
   `ArgumentOutOfRangeException: Buffer length must be <= 2147479488 (minimumByteLength)` from the read API instead of
   a `NotSupportedException` like other oversize pages (HCK1, zero-filler pages near Int32.MaxValue; repro case B's cursor line).
@@ -209,6 +213,13 @@ every inexact bound on the correct side; findings only the two interop rows abov
 read-back exact, pyarrow digests identical, fallback declared correctly (PLAIN / PLAIN+RLE_DICTIONARY), 4 MB bloom
 filters checked with an independent SBBF/xxHash64 implementation: 0 of 5M present values missing, 0.02-0.10% false
 positives.
+#291 interop/column index (probe): Plank reports every truncated column-index bound as inexact and keeps an un-incrementable
+all-0xFF max whole; ParquetSharp throws a managed ParquetException on the FLBA statistics (pyarrow aborts); Parquet.Net
+returns null FLBA statistics and decodes the mid-code-point STRING min with U+FFFD (a min greater than the real one).
+Values larger than the page (3-9 MB strings, 64 KB page target, Snappy): required/optional x PLAIN, RLE_DICTIONARY,
+DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY x V1/V2: Plank read-back exact, pyarrow digests identical (16/16).
+Dictionary at the size limit: no byte budget exists (finding above); a 1.9 GB dictionary page round-trips through Plank and
+pyarrow, 2.25 GB throws OverflowException.
 Real AVX-512 run of #300 (kuinox-desktop, `Avx512F.IsSupported` true, 2026-12-12): 3,000 BSA1 inputs through the
 64-bit BYTE_STREAM_SPLIT AVX-512 loop and the 32-bit AVX-512 branch: 140M values checked across the three read APIs,
 34M vs Arrow, 72k tier comparisons (all tiers natively), 3,000 spec ALP files + 1,475 mutants: 0 faults. (The
