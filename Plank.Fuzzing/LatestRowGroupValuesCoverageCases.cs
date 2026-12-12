@@ -271,7 +271,7 @@ internal static class LatestRowGroupValuesCoverageCases
     static void AppendExternalLayout(ReadOnlySpan<byte> controls)
     {
         if (controls.Length < 2)
-            throw new InvalidOperationException("External append layout seed is truncated.");
+            return; // a truncated (mutated) input carries no source file: nothing to append to
 
         var layout = controls[0];
         var sourceBytes = controls[1..].ToArray();
