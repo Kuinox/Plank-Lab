@@ -154,7 +154,8 @@ Concurrency at scale, CON1 (0xCF, `ConcurrencyCases.cs`): 2-6 pipeline writers a
 decimal layouts, converter, Guid, temporal), RowFuzzWideNullable and RowFuzzDeep (lists/maps/structs); plus concurrent
 partitioned dataset writers with a second session appending into the existing partition files. Oracles: every concurrent
 output byte-identical to the single-threaded one, every row read back, Arrow full-value oracle on the reference and on
-every partition file, pool fully returned, 5-minute deadlock watchdog. First shard (20 inputs x 3 iterations: 255
+every partition file, pool fully returned, 5-minute deadlock watchdog. Second shard (20 inputs x 8 iterations:
+600 concurrent writes, 464 concurrent reads, 26 dataset files): clean. First shard (20 inputs x 3 iterations: 255
 concurrent writes, 210 concurrent reads, 10 dataset partition files incl. appends): clean. HCK1 now also writes
 split-block bloom filters past 4 GiB (MightContain for every present value, also after merge/append) and runs every
 read path even when one fails: nothing beyond the #292 scan finding.
