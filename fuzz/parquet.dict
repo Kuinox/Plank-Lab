@@ -212,3 +212,5 @@ rowapi_random_dataset_magic="RRD1"
 rowapi_random_evolution_magic="RRE1"
 
 route_hck1="\xcbHCK1"
+route_rgl1="\xccRGL1"
+route_bsa1="\xceBSA1"

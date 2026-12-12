@@ -225,6 +225,22 @@ public static class PlankWriterFuzzTarget
             return;
         }
 
+        if (data.Length >= 1 + RowLifecycleCases.Magic.Length
+            && data[0] == RowLifecycleCases.Marker
+            && data.Slice(1, RowLifecycleCases.Magic.Length).SequenceEqual(RowLifecycleCases.Magic))
+        {
+            RowLifecycleCases.Execute(data[(1 + RowLifecycleCases.Magic.Length)..]);
+            return;
+        }
+
+        if (data.Length >= 1 + SplitAlpCases.Magic.Length
+            && data[0] == SplitAlpCases.Marker
+            && data.Slice(1, SplitAlpCases.Magic.Length).SequenceEqual(SplitAlpCases.Magic))
+        {
+            SplitAlpCases.Execute(data[(1 + SplitAlpCases.Magic.Length)..]);
+            return;
+        }
+
         if (data.Length >= 1 + HugeChunkCases.Magic.Length
             && data[0] == HugeChunkCases.Marker
             && data.Slice(1, HugeChunkCases.Magic.Length).SequenceEqual(HugeChunkCases.Magic))

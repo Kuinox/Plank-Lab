@@ -1,0 +1,219 @@
+using Plank.Reading.Logical;
+using Plank.Schema;
+using Plank.Writing;
+using PlankSchema = Plank.Schema.ParquetSchema;
+
+namespace Plank.Fuzzing;
+
+/// <summary>
+/// Route 0xCE "BSA1": BYTE_STREAM_SPLIT (#300: the 64-bit decoder now interleaves 16 values at a time on AVX-512) and
+/// ALP (#301: word-at-a-time bit reader with a cached mask) round trips with fuzzer-chosen value counts (every length
+/// modulo 16 / 32 / 64 / 1024, 0, 1, batch boundaries), null patterns, page sizes (multi-page), page versions,
+/// compression, 1-3 row groups and value shapes (ALP: decimal digits, magnitude -> bit width 0..64, exception rate).
+/// Each column is read through Column&lt;T&gt; (batched, slices at nonzero offsets), Column&lt;T?&gt; and
+/// NestedColumn&lt;T&gt;, and must return exactly (bitwise) what was written; the file also goes through the Arrow
+/// full-value oracle (BSS; Arrow cannot decode ALP). Run it under `sde64 -spr --` to execute the AVX-512 tier on a
+/// machine without AVX-512, and under the checked build.
+/// </summary>
+internal static class SplitAlpCases
+{
+    internal const byte Marker = 0xCE;
+    internal static ReadOnlySpan<byte> Magic => "BSA1"u8;
+
+    static long _runs, _values;
+
+    static SplitAlpCases()
+    {
+        if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
+                $"BSA1 runs={_runs} valuesChecked={_values} avx512={System.Runtime.Intrinsics.X86.Avx512F.IsSupported}");
+    }
+
+    sealed class Cur(ReadOnlySpan<byte> data)
+    {
+        readonly byte[] _d = data.ToArray();
+        int _i;
+        public byte Byte() => _d.Length == 0 ? (byte)0 : _d[_i++ % _d.Length];
+        public int Int(int min, int maxExclusive)
+        {
+            uint v = Byte();
+            v |= (uint)Byte() << 8;
+            v |= (uint)Byte() << 16;
+            v |= (uint)Byte() << 24;
+            return min + (int)(v % (uint)(maxExclusive - min));
+        }
+        public long Long() => ((long)Int(int.MinValue, int.MaxValue) << 32) ^ (uint)Int(int.MinValue, int.MaxValue);
+        public T Pick<T>(params T[] choices) => choices[Int(0, choices.Length)];
+        public bool OneIn(int n) => Int(0, n) == 0;
+    }
+
+    static void Fail(string message) => throw new InvalidOperationException("BSA1: " + message);
+
+    static ColumnOptions Bss => new(encodings: [EncodingKind.ByteStreamSplit]);
+    static ColumnOptions Alp => new(encodings: [EncodingKind.Alp]);
+
+    static readonly PlankSchema Schema = new([
+        ColumnDefinition.RequiredLeaf("i64", ParquetPhysicalType.Int64, Bss),
+        ColumnDefinition.OptionalLeaf("f64", ParquetPhysicalType.Double, Bss),
+        ColumnDefinition.RequiredLeaf("i32", ParquetPhysicalType.Int32, Bss),
+        ColumnDefinition.OptionalLeaf("f32", ParquetPhysicalType.Float, Bss),
+        ColumnDefinition.OptionalLeaf("ts", ParquetPhysicalType.Int64, Bss, new LogicalType.Timestamp(TimeUnit.Micros, true)),
+        ColumnDefinition.RequiredLeaf("alp64", ParquetPhysicalType.Double, Alp),
+        ColumnDefinition.OptionalLeaf("alp32", ParquetPhysicalType.Float, Alp),
+        ColumnDefinition.OptionalLeaf("alp64n", ParquetPhysicalType.Double, Alp),
+        ColumnDefinition.RequiredLeaf("f64r", ParquetPhysicalType.Double, Bss),
+    ]);
+
+    static int DrawCount(Cur c)
+    {
+        var @base = c.Pick(0, 16, 32, 64, 128, 1024, 2048, 4096, c.Int(0, 6000));
+        return Math.Max(0, @base + c.Pick(0, 0, 1, -1, 15, -15, 7, 8, 9, c.Int(-16, 17)));
+    }
+
+    /// <summary>ALP-friendly doubles: v = m / 10^d with m in a drawn magnitude, plus drawn exceptions.</summary>
+    static double AlpValue(Cur c, int digits, long magnitude, int exceptionRate, long @base)
+    {
+        if (exceptionRate > 0 && c.OneIn(exceptionRate))
+            return c.Pick(double.NaN, double.PositiveInfinity, double.NegativeInfinity, -0.0, double.Epsilon,
+                BitConverter.Int64BitsToDouble(c.Long()), 1e300, Math.PI);
+        var m = @base + (magnitude <= 1 ? 0 : (long)((ulong)c.Long() % (ulong)magnitude));
+        return m / Math.Pow(10, digits);
+    }
+
+    internal static void Execute(ReadOnlySpan<byte> data)
+    {
+        _runs++;
+        var c = new Cur(data);
+        var options = new ParquetWriterOptions
+        {
+            TargetDataPageSizeBytes = c.Pick(64u, 100u, 512u, 4096u, 1u << 20),
+            DataPageVersion = c.OneIn(2) ? ParquetDataPageVersion.V1 : ParquetDataPageVersion.V2,
+            Compression = c.Pick(CompressionKind.None, CompressionKind.None, CompressionKind.Snappy, CompressionKind.Zstd),
+        };
+        var digits = c.Int(0, 19);
+        var magnitude = c.Pick(0L, 1L, 2L, 255L, 1L << 20, 1L << 32, 1L << 52, long.MaxValue, (long)c.Int(1, int.MaxValue));
+        var alpBase = c.Pick(0L, -1L, 1L << 40, -(1L << 40), c.Long() >> c.Int(0, 63));
+        var exceptionRate = c.Pick(0, 0, 2, 7, 50, 1000);
+        var nullRate = c.Pick(0, 2, 5, 1000, 1);
+        var groups = c.Int(1, 4);
+        var where = $"page={options.TargetDataPageSizeBytes} v={options.DataPageVersion} codec={options.Compression} digits={digits} " +
+                    $"magnitude={magnitude} alpBase={alpBase} exceptions=1/{exceptionRate} nulls=1/{nullRate}";
+
+        var written = new List<object[]>();
+        using var stream = new MemoryStream();
+        using (var writer = Schema.CreateWriter(stream, options))
+        {
+            for (var g = 0; g < groups; g++)
+            {
+                var n = DrawCount(c);
+                where += $" g{g}n={n}";
+                T? MaybeNull<T>(T value) where T : struct => nullRate > 0 && c.OneIn(nullRate) ? null : value;
+                var i64 = new long[n];
+                var f64 = new double?[n];
+                var i32 = new int[n];
+                var f32 = new float?[n];
+                var ts = new DateTime?[n];
+                var alp64 = new double[n];
+                var alp32 = new float?[n];
+                var alp64n = new double?[n];
+                var f64r = new double[n];
+                for (var i = 0; i < n; i++)
+                {
+                    i64[i] = c.Long() >> c.Int(0, 64);
+                    f64[i] = MaybeNull(BitConverter.Int64BitsToDouble(c.Long()));
+                    i32[i] = c.Int(int.MinValue, int.MaxValue) >> c.Int(0, 32);
+                    f32[i] = MaybeNull(BitConverter.Int32BitsToSingle(c.Int(int.MinValue, int.MaxValue)));
+                    ts[i] = MaybeNull(DateTime.UnixEpoch.AddTicks((c.Long() >> 8) / 10 * 10));
+                    alp64[i] = AlpValue(c, digits, magnitude, exceptionRate, alpBase);
+                    alp32[i] = MaybeNull((float)AlpValue(c, Math.Min(digits, 9), Math.Min(magnitude, 1L << 23), exceptionRate, alpBase >> 40));
+                    alp64n[i] = MaybeNull(AlpValue(c, digits, magnitude, exceptionRate, alpBase));
+                    f64r[i] = c.OneIn(3) ? i : BitConverter.Int64BitsToDouble(c.Long());
+                }
+                var rowGroup = writer.StartRowGroup();
+                void Put<T>(int ordinal, T[] values)
+                {
+                    var column = writer.CreateSerializedColumn<T>(Schema.LeafColumns[ordinal]);
+                    column.Serialize(values);
+                    rowGroup.Write(column);
+                }
+                Put(0, i64); Put(1, f64); Put(2, i32); Put(3, f32); Put(4, ts); Put(5, alp64); Put(6, alp32); Put(7, alp64n); Put(8, f64r);
+                written.Add([i64, f64, i32, f32, ts, alp64, alp32, alp64n, f64r]);
+            }
+            writer.CloseFile();
+        }
+
+        var bytes = FullValueOracle.Checked(stream.ToArray());
+        using var reader = Schema.CreateReader(new MemoryStream(bytes, writable: false));
+        if (reader.RowGroups.Count != groups)
+            Fail($"{reader.RowGroups.Count} row groups read, {groups} written ({where})");
+        for (var g = 0; g < groups; g++)
+        {
+            var group = reader.RowGroups[g];
+            var w = written[g];
+            Required(group, 0, (long[])w[0], where);
+            Optional(group, 1, (double?[])w[1], where);
+            Required(group, 2, (int[])w[2], where);
+            Optional(group, 3, (float?[])w[3], where);
+            Optional(group, 4, (DateTime?[])w[4], where);
+            Required(group, 5, (double[])w[5], where);
+            Optional(group, 6, (float?[])w[6], where);
+            Optional(group, 7, (double?[])w[7], where);
+            Required(group, 8, (double[])w[8], where);
+        }
+    }
+
+    static bool Same<T>(T a, T b) => (a, b) switch
+    {
+        (double x, double y) => BitConverter.DoubleToInt64Bits(x) == BitConverter.DoubleToInt64Bits(y),
+        (float x, float y) => BitConverter.SingleToInt32Bits(x) == BitConverter.SingleToInt32Bits(y),
+        _ => EqualityComparer<T>.Default.Equals(a, b),
+    };
+
+    static void Compare<T>(List<T> actual, IReadOnlyList<T> want, string path, int column, string where)
+    {
+        _values += actual.Count;
+        if (actual.Count != want.Count)
+            Fail($"column {Schema.LeafColumns[column].Path} via {path}: {actual.Count} values, wrote {want.Count} ({where})");
+        for (var i = 0; i < want.Count; i++)
+            if (!Same(actual[i], want[i]))
+                Fail($"column {Schema.LeafColumns[column].Path} via {path}: value {i} is {actual[i]}, wrote {want[i]} ({where})");
+    }
+
+    static void Required<T>(RowGroup group, int column, T[] want, string where) where T : struct
+    {
+        var flat = new List<T>();
+        foreach (var buffer in group.Column<T>(column))
+            flat.AddRange(buffer.Values.ToArray());
+        Compare(flat, want, "Column<T>", column, where);
+
+        var nullable = new List<T?>();
+        foreach (var buffer in group.Column<T?>(column))
+            nullable.AddRange(buffer.Values.ToArray());
+        Compare(nullable.Select(v => v ?? throw new InvalidOperationException("BSA1: null in a required column")).ToList(), want, "Column<T?>", column, where);
+
+        var nested = new List<T>();
+        foreach (var buffer in group.NestedColumn<T>(column))
+            nested.AddRange(buffer.Values.Values.ToArray());
+        Compare(nested, want, "NestedColumn<T>", column, where);
+    }
+
+    static void Optional<T>(RowGroup group, int column, T?[] want, string where) where T : struct
+    {
+        var nullable = new List<T?>();
+        foreach (var buffer in group.Column<T?>(column))
+            nullable.AddRange(buffer.Values.ToArray());
+        Compare(nullable, want, "Column<T?>", column, where);
+
+        var present = want.Where(v => v.HasValue).Select(v => v!.Value).ToList();
+        var nested = new List<T>();
+        var definitions = 0;
+        foreach (var buffer in group.NestedColumn<T>(column))
+        {
+            nested.AddRange(buffer.Values.Values.ToArray());
+            definitions += buffer.DefinitionLevels.Length;
+        }
+        if (definitions != want.Length)
+            Fail($"column {Schema.LeafColumns[column].Path} via NestedColumn<T>: {definitions} levels, wrote {want.Length} rows ({where})");
+        Compare(nested, present, "NestedColumn<T> (present values)", column, where);
+    }
+}
