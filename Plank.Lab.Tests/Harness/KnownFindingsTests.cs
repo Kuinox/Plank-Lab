@@ -30,7 +30,7 @@ public class KnownFindingsTests
     public async Task FixedFindingsAreNoLongerRecognised()
     {
         var all = KnownFindings.ParseIds("all");
-        await Assert.That(KnownFindings.AllIds).IsEquivalentTo(new[] { "writer-oom-memory-cap", "page-scan-32bit-chunk", "oversize-page-buffer" });
+        await Assert.That(KnownFindings.AllIds).IsEquivalentTo(new[] { "writer-oom-memory-cap", "page-scan-32bit-chunk", "oversize-page-buffer", "dictionary-literal-group-overflow", "index-page-unpruned" });
         await Assert.That(KnownFindings.Match(new InvalidOperationException("Row API round trip lost 'No more row slots are available.'"), all)).IsNull();
         await Assert.That(KnownFindings.Match(new InvalidOperationException(
             "written: statistics distinct_count differs from the values — row group 0, column 0 'x' (Int96, None, def=0, rep=0): distinct_count=0, actual=3"), all)).IsNull();

@@ -27,6 +27,10 @@ internal static class KnownFindings
                                                 // (repros/page-scan-64bit-chunk), as reported by the HCK1 route only.
         "oversize-page-buffer",                 // open (round 2, minor): a legal page of 2147479489..2^31-1 bytes hits the pool's
                                                 // ArgumentOutOfRangeException, as reported by the HCK1 route only.
+        "dictionary-literal-group-overflow",    // open (round 2, THE canary, repros/dictionary-literal-group-overflow): the generic
+                                                // DecodeDictionaryIndexesIntoBuffer<T> literal branch wraps (header>>1)*8U; reported as
+                                                // an AOORE/IOORE from DecodeDictionaryLiteralIndexes or a checked-build PLANK-OOB.
+        "index-page-unpruned",                  // open (round 2, repros/logical-reader-index-page): unpruned Column<T> refuses INDEX_PAGE.
     ];
 
     static readonly HashSet<string> Enabled = Parse(Environment.GetEnvironmentVariable("PLANK_FUZZ_KNOWN_FINDINGS"));
@@ -89,6 +93,13 @@ internal static class KnownFindings
             case "oversize-page-buffer":
                 return t.Contains("HCK1: ", StringComparison.Ordinal) &&
                        t.Contains("ArgumentOutOfRangeException: Buffer length must be <= 2147479488.", StringComparison.Ordinal);
+            case "dictionary-literal-group-overflow":
+                return t.Contains("ColumnChunkReader.DecodeDictionaryLiteralIndexes", StringComparison.Ordinal) ||
+                       (t.Contains("ColumnChunkReader.DecodeDictionaryIndexesIntoBuffer", StringComparison.Ordinal) &&
+                        (Chain<ArgumentOutOfRangeException>() || Chain<IndexOutOfRangeException>()));
+            case "index-page-unpruned":
+                return t.Contains("Page type 'IndexPage' with encoding", StringComparison.Ordinal) &&
+                       t.Contains("cannot be decoded into pooled values", StringComparison.Ordinal);
             default:
                 return false;
         }
