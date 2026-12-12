@@ -164,6 +164,12 @@ Sweep results on b822735 are recorded below as they come in.
   write a fresh file that is just as unreadable; a lying bloom offset makes the output publish data-page bytes as its bloom
   filter. Readable inputs always merged/appended exactly (values, Arrow agreement). Found by MHI1 (0xD3). Repro:
   [`repros/merger-copies-unvalidated-ranges/`](repros/merger-copies-unvalidated-ranges/).
+  MHI1 campaign (ovh jobs): 39,000 inputs (~13k MET1 metadata-lie files, 26k Plank-written files with 0-3 structured page
+  mutations), 77,791 copy-merge / in-place-merge / append operations: on the 19,459 readable inputs every accepted
+  operation reproduced the input rows (+ appended rows) exactly and Arrow read the output like Plank; 10,227 clean
+  rejections; the only faults are the bloom-copy case above (252, all bloom-into-data). Operations accepted on unreadable
+  inputs wrote unreadable outputs (29,275; page-content corruption copied raw is the merger's design, range lies are
+  the finding above); never a readable output from an unreadable input.
 - Every other committed repro of an earlier finding replays clean through writer/reader/merger on the normal build, and
   the scale driver's `repro` cases (untruncated statistics, per-row-group retention, TIME(NANOS)) behave as fixed.
 
