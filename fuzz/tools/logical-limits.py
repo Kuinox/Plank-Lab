@@ -153,7 +153,33 @@ def duckdb_files():
             except Exception as e:
                 log(f"duckdb skip {name}{variant}: {type(e).__name__}: {str(e)[:200]}")
 
-for f in (pyarrow_files, duckdb_files):
+def polars_files():
+    import polars as pl, datetime as dt, decimal
+    D = decimal.Decimal
+    frames = {
+        "datetime-us": pl.DataFrame({"t": pl.Series([dt.datetime(1, 1, 1), None, dt.datetime(9999, 12, 31, 23, 59, 59, 999999), dt.datetime(1969, 12, 31, 23, 59, 59, 999999)], dtype=pl.Datetime("us"))}),
+        "datetime-ms-utc": pl.DataFrame({"t": pl.Series([dt.datetime(1, 1, 1), None, dt.datetime(9999, 12, 31, 23, 59, 59, 999000)], dtype=pl.Datetime("ms", "UTC"))}),
+        "datetime-ns": pl.DataFrame({"t": pl.Series([-9223372036854775807, None, 9223372036854775807, -1, -150], dtype=pl.Int64).cast(pl.Datetime("ns"))}),
+        "date": pl.DataFrame({"d": pl.Series([-719162, None, 2932896, -1, 2147483647, -2147483648], dtype=pl.Int32).cast(pl.Date)}),
+        "time": pl.DataFrame({"t": pl.Series([0, None, 86399999999999, 1], dtype=pl.Int64).cast(pl.Time)}),
+        "duration": pl.DataFrame({"d": pl.Series([-9223372036854775807, None, 9223372036854775807], dtype=pl.Int64).cast(pl.Duration("ns"))}),
+        "decimal-38-0": pl.DataFrame({"d": pl.Series([D("99999999999999999999999999999999999999"), None, D("-99999999999999999999999999999999999999"), D(0)], dtype=pl.Decimal(38, 0))}),
+        "decimal-38-20": pl.DataFrame({"d": pl.Series([D("999999999999999999.99999999999999999999"), None, D("-0.00000000000000000001")], dtype=pl.Decimal(38, 20))}),
+        "decimal-10-2": pl.DataFrame({"d": pl.Series([D("99999999.99"), None, D("-99999999.99")], dtype=pl.Decimal(10, 2))}),
+        "ints": pl.DataFrame({"a": pl.Series([127, None, -128], dtype=pl.Int8), "b": pl.Series([255, None, 0], dtype=pl.UInt8),
+                              "c": pl.Series([2**64 - 1, None, 0], dtype=pl.UInt64), "d": pl.Series([-2**63, None, 2**63 - 1], dtype=pl.Int64)}),
+        "nested": pl.DataFrame({"l": [[dt.date(1, 1, 1), None, dt.date(9999, 12, 31)], None], "s": [{"t": dt.datetime(1, 1, 1), "u": 2**64 - 1}, None]}),
+    }
+    for name, df in frames.items():
+        for variant, kw in (("", {}), ("-stats-dict", {"statistics": True, "compression": "zstd"}), ("-pyarrow", {"use_pyarrow": True})):
+            path = os.path.join(out, f"pl-{name}{variant}.parquet")
+            try:
+                df.write_parquet(path, **kw)
+                written.append(path)
+            except BaseException as e:
+                log(f"polars skip {name}{variant}: {type(e).__name__}: {str(e)[:200]}")
+
+for f in (pyarrow_files, duckdb_files, polars_files):
     try:
         f()
     except Exception:

@@ -350,6 +350,10 @@ reads it; NotSupported would describe it better); DuckDB V2 DELTA_BINARY_PACKED 
 past int32) are refused by Plank ("minimum delta exceeds the supported maximum") and by Arrow ("InitBlock EOF") alike;
 Guid on an INT32/INT64 column is refused with the misleading "contains variable-length bytes and must be read as
 'System.Byte'".
+polars writer (native and use_pyarrow; Datetime us/ms-UTC/ns at their ranges, Date at int32 max, Time, Duration,
+Decimal(38,0/20)/(10,2), Int8..UInt64 limits, nested lists/structs; 32 files, also `reader-foreign-seeds/limits-pl-*`):
+141 values equal pyarrow, DATE int32-max refused as Corrupt, no disagreement (pyarrow cannot open the two nested polars
+files: polars put an Int128 in the Arrow schema).
 Writer side (`fuzz/tools/logical-limits-writer`): DateTime/DateTimeOffset Min/Max, pre-1970 sub-unit ticks, the
 nanosecond range edges, TIME Min/Max, DATE Min/Max, DECIMAL(9..29) at +-(10^p-1) and +-decimal.MaxValue, UUID through
 SerializedColumn<T?>: every in-range value round-trips (floored to ms/us, as pyarrow reads it back: same raw values),

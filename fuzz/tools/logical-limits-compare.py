@@ -121,7 +121,14 @@ for (fname, column), apis in sorted(plank.items()):
         continue
     path = os.path.join(d, fname)
     # pyarrow reads INT96 as nanoseconds by default, which overflows int64 past 2262: read the year-9999 file in us
-    pf = pq.ParquetFile(path, coerce_int96_timestamp_unit="us" if "int96-us" in fname else None)
+    try:
+        pf = pq.ParquetFile(path, coerce_int96_timestamp_unit="us" if "int96-us" in fname else None)
+    except Exception as e:
+        stats["pyarrow-cannot-open"] += 1
+        for api, r in apis.items():
+            if r["values"] is not None:
+                print(f"PYARROW-REFUSES\t{fname}\t{column}\t{api}\tPlank returned values; pyarrow: {str(e)[:120]}")
+        continue
     nested = column not in pf.schema_arrow.names
     try:
         if nested:
