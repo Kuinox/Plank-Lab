@@ -242,6 +242,9 @@ statistics + untyped deserialization). Classification:
 - Observations (caller data, Plank passes it through unvalidated): raw byte[] into DECIMAL columns (an empty array is
   rejected by Arrow), raw bytes into ENUM columns (invalid UTF-8), arbitrary bytes into GEOMETRY.
 All other values: pyarrow, DuckDB and polars agree with each other and with Plank on every readable column.
+Scale shard (`agents/delta/campaign/interop.sh`: 200 random inputs x 9 writer routes -> 1,199 distinct Plank files):
+46 pyarrow aborts (#291 FLBA truncation) and 38 UnicodeDecodeError (#291 STRING bounds) dominate; everything else is in
+the reader-limitation / caller-data classes above; no new Plank defect.
 Real AVX-512 run of #300 (kuinox-desktop, `Avx512F.IsSupported` true, 2026-12-12): 3,000 BSA1 inputs through the
 64-bit BYTE_STREAM_SPLIT AVX-512 loop and the 32-bit AVX-512 branch: 140M values checked across the three read APIs,
 34M vs Arrow, 72k tier comparisons (all tiers natively), 3,000 spec ALP files + 1,475 mutants: 0 faults. (The
