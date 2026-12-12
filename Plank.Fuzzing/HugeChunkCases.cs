@@ -27,7 +27,7 @@ internal static class HugeChunkCases
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"HCK1 runs={_runs} virtualBytesServed={_bytesServed} indexPageRefusals={_indexPageRefusals} merges={_merges} appends={_appends} outputsChecked={_outputsChecked} rowReads={_rowReads} bloomChecks={_bloomChecks}");
+                $"HCK1 runs={_runs} virtualBytesServed={_bytesServed} indexPageRefusals={_indexPageRefusals} oversizePageRefusals={_oversizePageRefusals} merges={_merges} appends={_appends} outputsChecked={_outputsChecked} rowReads={_rowReads} bloomChecks={_bloomChecks}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -846,6 +846,11 @@ internal static class HugeChunkCases
             _indexPageRefusals++;
             return;
         }
+        catch (Exception e) when (OversizePageRefusal(e))
+        {
+            _oversizePageRefusals++;
+            return;
+        }
         catch (Exception e) when (!e.Message.StartsWith("HCK1", StringComparison.Ordinal))
         {
             Fail($"row reader threw {e.GetType().Name}: {e.Message} ({where})");
@@ -1083,7 +1088,13 @@ internal static class HugeChunkCases
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
 
-    static long _indexPageRefusals;
+    static long _indexPageRefusals, _oversizePageRefusals;
+
+    // Plank #315 (finding: oversize page buffer): a page whose payload exceeds the default buffer pool's largest rent
+    // (2147479488 bytes) is refused with NotSupportedException instead of the pool's ArgumentOutOfRangeException. Legal
+    // pages of 2147479489..2147483647 bytes (HCK1 zero-filler pages near Int32.MaxValue) are refused that way by design.
+    static bool OversizePageRefusal(Exception e)
+        => e is NotSupportedException && e.Message.Contains("exceeds the default buffer pool limit", StringComparison.Ordinal);
 
     static void CheckValues(ParquetReader reader, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, int? keepMask, string where)
     {
@@ -1110,6 +1121,11 @@ internal static class HugeChunkCases
                 // Finding HCK1-INDEXPAGE (fuzz/FINDINGS.md): the unpruned logical reader refuses INDEX_PAGE, which the
                 // page scan, the pruned reader, the physical cursor and Arrow all skip.
                 _indexPageRefusals++;
+                continue;
+            }
+            catch (Exception e) when (OversizePageRefusal(e))
+            {
+                _oversizePageRefusals++;
                 continue;
             }
             catch (Exception e)
