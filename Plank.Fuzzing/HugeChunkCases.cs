@@ -27,7 +27,7 @@ internal static class HugeChunkCases
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"HCK1 runs={_runs} virtualBytesServed={_bytesServed} indexPageRefusals={_indexPageRefusals}");
+                $"HCK1 runs={_runs} virtualBytesServed={_bytesServed} indexPageRefusals={_indexPageRefusals} merges={_merges} appends={_appends} outputsChecked={_outputsChecked} rowReads={_rowReads}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -242,6 +242,118 @@ internal static class HugeChunkCases
         public long ValueCount => Pages.Sum(p => p.RowCount);
         public IEnumerable<ExpectedPage> DataPages => Pages.Where(p => p.Kind == PageKind.Data);
         public bool HasIndexPages => Pages.Any(p => p.Kind == PageKind.Index);
+        /// <summary>Written by Plank (appender): only its values are known, not its page layout.</summary>
+        public bool ValuesOnly;
+
+        public ExpectedChunk MovedTo(long start)
+        {
+            var delta = start - Start;
+            var moved = new ExpectedChunk
+            {
+                Start = start, Length = Length, Dictionary = Dictionary, DictionaryEncoded = DictionaryEncoded,
+                ValuesOnly = ValuesOnly,
+            };
+            foreach (var p in Pages)
+                moved.Pages.Add(new ExpectedPage
+                {
+                    Kind = p.Kind, Offset = p.Offset + delta, TotalLength = p.TotalLength, HeaderLength = p.HeaderLength,
+                    Values = p.Values, Zeros = p.Zeros, FirstRow = p.FirstRow,
+                });
+            return moved;
+        }
+    }
+
+    /// <summary>
+    /// A write destination that keeps only the non-zero bytes written (zero runs are implicit), so merging or appending
+    /// a multi-GiB virtual file costs memory proportional to its headers. Readable as a source.
+    /// </summary>
+    sealed class SparseStore : Plank.Writing.IParquetReadWriteSource
+    {
+        readonly SortedList<long, byte[]> _runs = new();
+        long _length;
+        public long Written;
+        public ulong Length => (ulong)_length;
+        public void Open(ReadOnlySpan<byte> path, FileMode mode) { }
+        public void Close() { }
+        public void Flush() { }
+        public void Dispose() { }
+
+        void Clear(long start, long end)
+        {
+            // Trim or drop every run overlapping [start, end).
+            var keys = _runs.Keys;
+            var lo = 0;
+            var hi = keys.Count - 1;
+            var first = keys.Count;
+            while (lo <= hi)
+            {
+                var mid = (lo + hi) / 2;
+                if (keys[mid] + _runs.Values[mid].Length > start) { first = mid; hi = mid - 1; }
+                else lo = mid + 1;
+            }
+            // Runs do not overlap each other, so their ends are increasing with their starts.
+            var pending = new List<(long, byte[])>();
+            var index = first;
+            while (index < keys.Count && keys[index] < end)
+            {
+                var runStart = keys[index];
+                var run = _runs.Values[index];
+                _runs.RemoveAt(index);
+                if (runStart < start)
+                    pending.Add((runStart, run[..(int)(start - runStart)]));
+                if (runStart + run.Length > end)
+                    pending.Add((end, run[(int)(end - runStart)..]));
+            }
+            foreach (var (k, v) in pending)
+                _runs.Add(k, v);
+        }
+
+        public void Write(ulong offset, ReadOnlySpan<byte> source)
+        {
+            var start = (long)offset;
+            Written += source.Length;
+            Clear(start, start + source.Length);
+            var first = source.IndexOfAnyExcept((byte)0);
+            if (first >= 0)
+            {
+                var last = source.LastIndexOfAnyExcept((byte)0);
+                _runs.Add(start + first, source[first..(last + 1)].ToArray());
+            }
+            _length = Math.Max(_length, start + source.Length);
+        }
+
+        public void SetLength(ulong length)
+        {
+            Clear((long)length, long.MaxValue);
+            _length = (long)length;
+        }
+
+        public void ReadExactly(ulong offset, Span<byte> destination)
+        {
+            if (offset > (ulong)_length || (ulong)destination.Length > (ulong)_length - offset)
+                throw new EndOfStreamException($"sparse read [{offset}, +{destination.Length}) beyond {_length}");
+            destination.Clear();
+            var start = (long)offset;
+            var end = start + destination.Length;
+            var keys = _runs.Keys;
+            var lo = 0;
+            var hi = keys.Count - 1;
+            var index = keys.Count;
+            while (lo <= hi)
+            {
+                var mid = (lo + hi) / 2;
+                if (keys[mid] + _runs.Values[mid].Length > start) { index = mid; hi = mid - 1; }
+                else lo = mid + 1;
+            }
+            for (; index < keys.Count && keys[index] < end; index++)
+            {
+                var runStart = keys[index];
+                var run = _runs.Values[index];
+                var from = Math.Max(start, runStart);
+                var to = Math.Min(end, runStart + run.Length);
+                run.AsSpan((int)(from - runStart), (int)(to - from)).CopyTo(destination[(int)(from - start)..]);
+            }
+        }
     }
 
     sealed class Builder
@@ -507,6 +619,11 @@ internal static class HugeChunkCases
             {
                 try { Check(c, source, rowGroups, where); }
                 catch (Exception e) { failure = e; }
+                // The merger and the appender copy the chunks and relocate their offsets (past 4 GiB with a second copy);
+                // the output must read back like the input. A different failure than the input's is reported first.
+                try { MergeOrAppend(c, source, rowGroups, where); }
+                catch (Exception e) when (failure is null || !SameKind(failure, e)) { failure = e; }
+                catch (Exception) { }
             }, 64 << 20) { IsBackground = true, Name = "HCK1" };
             worker.Start();
             if (!worker.Join(TimeSpan.FromSeconds(Timeout)))
@@ -518,6 +635,157 @@ internal static class HugeChunkCases
         {
             _bytesServed += source.Served;
         }
+    }
+
+    static bool SameKind(Exception a, Exception b)
+    {
+        static string Kind(string m)
+        {
+            // "HCK1: OpenPages rg0 c0 threw X: message (where)" -> "OpenPages threw X: message"
+            var cut = m.IndexOf(" (boundary=", StringComparison.Ordinal);
+            m = cut >= 0 ? m[..cut] : m;
+            return System.Text.RegularExpressions.Regex.Replace(m, @" rg\d+ c\d+", "");
+        }
+        return Kind(a.Message) == Kind(b.Message);
+    }
+
+    static long _merges, _appends;
+
+    static void MergeOrAppend(Cur c, IParquetReadSource source, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, string where)
+    {
+        var mode = c.Int(0, 4);
+        if (mode == 0)
+            return;
+        var columns = rowGroups[0].Chunks.Length;
+        var schema = new Plank.Schema.ParquetSchema([
+            .. Enumerable.Range(0, columns).Select(i => Plank.Schema.ColumnDefinition.RequiredLeaf(i == 0 ? "a" : "b",
+                Plank.Schema.ParquetPhysicalType.Int64)),
+        ]);
+        var store = new SparseStore();
+        List<(ExpectedChunk[] Chunks, long Rows)> expected;
+        string step;
+        try
+        {
+            if (mode < 3)
+            {
+                _merges++;
+                step = $"merged x{mode}";
+                var merger = schema.CreateMerger(source, store);
+                for (var copy = 1; copy < mode; copy++)
+                    merger.AppendFile(source);
+                merger.CloseFile();
+                expected = [.. Enumerable.Range(0, mode).SelectMany(_ => rowGroups)];
+            }
+            else
+            {
+                _appends++;
+                step = "appended";
+                var added = Enumerable.Range(0, columns).Select(_ => DrawValues(c, c.Int(1, 50), null)).ToArray();
+                var rows = added[0].Length;
+                for (var i = 1; i < added.Length; i++)
+                    added[i] = added[i].Length >= rows ? added[i][..rows] : [.. added[i], .. new long[rows - added[i].Length]];
+                using (var writer = schema.CreateAppender(source, store))
+                {
+                    var rowGroup = writer.StartRowGroup();
+                    for (var i = 0; i < columns; i++)
+                    {
+                        var column = writer.CreateSerializedColumn<long>(schema.LeafColumns[i]);
+                        column.Serialize(added[i]);
+                        rowGroup.Write(column);
+                    }
+                    writer.CloseFile();
+                }
+                var appended = added.Select(v =>
+                {
+                    var chunk = new ExpectedChunk { ValuesOnly = true };
+                    chunk.Pages.Add(new ExpectedPage { Kind = PageKind.Data, Values = v });
+                    return chunk;
+                }).ToArray();
+                expected = [.. rowGroups, (appended, rows)];
+            }
+        }
+        catch (Exception e) when (!e.Message.StartsWith("HCK1", StringComparison.Ordinal))
+        {
+            Fail($"{(mode < 3 ? "merge" : "append")} threw {e.GetType().Name}: {e.Message} ({where})");
+            return;
+        }
+
+        // Relocate the expectations to where the output placed each chunk.
+        using (var physical = new ParquetFileReader())
+        {
+            physical.Reset(store);
+            var metadata = physical.Metadata;
+            if (metadata.RowGroupCount != expected.Count)
+                Fail($"{step}: {metadata.RowGroupCount} row groups, expected {expected.Count} ({where})");
+            for (var g = 0; g < expected.Count; g++)
+                expected[g] = (expected[g].Chunks.Select((k, col) => k.ValuesOnly ? k
+                    : k.MovedTo((long)metadata.ColumnChunk(g, col).ChunkOffset)).ToArray(), expected[g].Rows);
+        }
+        Check(c, store, expected, where + " " + step);
+        _outputsChecked++;
+    }
+
+    static long _outputsChecked, _rowReads;
+
+    /// <summary>The generated row reader (page cursor + read-ahead workers) over every row group.</summary>
+    static void CheckRows(Cur c, IParquetReadSource source, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, string where)
+    {
+        var columns = rowGroups[0].Chunks.Length;
+        var streams = Enumerable.Range(0, columns)
+            .Select(col => new ExpectedStream(rowGroups.SelectMany(g => g.Chunks[col].DataPages))).ToArray();
+        var options = new Plank.RowApi.RowReaderOptions
+        {
+            MaxReadAheadRowGroups = c.Int(0, 2), // documented maximum: 1
+            Execution = new ParquetExecutionOptions { WorkerCount = c.Int(1, 4) },
+        };
+        var buffers = Enumerable.Range(0, columns).Select(_ => new long[4096]).ToArray();
+        var filled = 0;
+        string? problem = null;
+        void Flush()
+        {
+            for (var col = 0; col < columns && problem is null; col++)
+                problem = streams[col].Consume(buffers[col].AsSpan(0, filled));
+            filled = 0;
+        }
+        try
+        {
+            if (columns == 1)
+            {
+                using var reader = HckRowA.CreateRowReader(source, options: options);
+                while (problem is null && reader.MoveNext())
+                {
+                    buffers[0][filled++] = reader.Current.A;
+                    if (filled == 4096) Flush();
+                }
+            }
+            else
+            {
+                using var reader = HckRowAB.CreateRowReader(source, options: options);
+                while (problem is null && reader.MoveNext())
+                {
+                    var row = reader.Current;
+                    buffers[0][filled] = row.A;
+                    buffers[1][filled++] = row.B;
+                    if (filled == 4096) Flush();
+                }
+            }
+            if (problem is null) Flush();
+            for (var col = 0; col < columns && problem is null; col++)
+                problem = streams[col].Finish();
+        }
+        catch (NotSupportedException e) when (KnownIndexPageRefusal && rowGroups.Any(g => g.Chunks.Any(k => k.HasIndexPages)) &&
+                                              e.Message.StartsWith("Page type 'IndexPage'", StringComparison.Ordinal))
+        {
+            _indexPageRefusals++;
+            return;
+        }
+        catch (Exception e) when (!e.Message.StartsWith("HCK1", StringComparison.Ordinal))
+        {
+            Fail($"row reader threw {e.GetType().Name}: {e.Message} ({where})");
+        }
+        _rowReads++;
+        if (problem is not null)
+            Fail($"row reader: {problem} ({where})");
     }
 
     static ExpectedChunk BuildHugeChunk(Cur c, Builder b, long rows, long boundary, int deltaChoice, long pageTotal,
@@ -600,7 +868,7 @@ internal static class HugeChunkCases
         return chunk;
     }
 
-    static void Check(Cur c, VirtualSource source, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, string where)
+    static void Check(Cur c, IParquetReadSource source, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, string where)
     {
         // 1. Page metadata (offset index, or the page-location scan without one).
         using (var reader = new ParquetReader())
@@ -609,6 +877,8 @@ internal static class HugeChunkCases
             for (var g = 0; g < rowGroups.Count; g++)
             for (var col = 0; col < rowGroups[g].Chunks.Length; col++)
             {
+                if (rowGroups[g].Chunks[col].ValuesOnly)
+                    continue;
                 var expected = rowGroups[g].Chunks[col].DataPages.ToList();
                 ParquetDataPageMetadataCollection pages;
                 try
@@ -654,13 +924,19 @@ internal static class HugeChunkCases
             CheckValues(reader, rowGroups, keepMask, where + $" pruned mask={keepMask:x}");
         }
 
-        // 4. Physical page cursor: every page, in order, with its header and payload.
+        // 4. The generated row reader, on a third of the inputs (one row at a time: slow for GiB of filler).
+        if (c.Int(0, 3) == 0)
+            CheckRows(c, source, rowGroups, where);
+
+        // 5. Physical page cursor: every page, in order, with its header and payload.
         using (var physical = new ParquetFileReader())
         {
             physical.Reset(source);
             for (var g = 0; g < rowGroups.Count; g++)
             for (var col = 0; col < rowGroups[g].Chunks.Length; col++)
             {
+                if (rowGroups[g].Chunks[col].ValuesOnly)
+                    continue;
                 var expected = rowGroups[g].Chunks[col].Pages;
                 var i = 0;
                 try
@@ -714,6 +990,8 @@ internal static class HugeChunkCases
         for (var col = 0; col < rowGroups[g].Chunks.Length; col++)
         {
             var chunk = rowGroups[g].Chunks[col];
+            if (chunk.ValuesOnly && keepMask is not null)
+                continue;
             var expected = new ExpectedStream(keepMask is { } mask
                 ? chunk.DataPages.Where((_, ordinal) => ordinal >= 16 || (mask >> ordinal & 1) != 0)
                 : chunk.DataPages);
@@ -743,4 +1021,22 @@ internal static class HugeChunkCases
     }
 
     static readonly bool KnownIndexPageRefusal = Environment.GetEnvironmentVariable("PLANK_HCK1_STRICT_INDEX_PAGES") != "1";
+}
+
+/// <summary>Row types matching HCK1's hand-built files (REQUIRED INT64 "a", optionally "b").</summary>
+[Plank.Schema.ParquetSchema]
+public sealed partial class HckRowA
+{
+    [Plank.Schema.ParquetColumn("a")]
+    public long A { get; set; }
+}
+
+[Plank.Schema.ParquetSchema]
+public sealed partial class HckRowAB
+{
+    [Plank.Schema.ParquetColumn("a")]
+    public long A { get; set; }
+
+    [Plank.Schema.ParquetColumn("b")]
+    public long B { get; set; }
 }
