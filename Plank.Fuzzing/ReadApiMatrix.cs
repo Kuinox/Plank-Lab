@@ -288,6 +288,24 @@ public static class ReadApiMatrix
         => throw new ReaderAcceptanceMismatchException("Read-API matrix: " + bucket,
             new InvalidDataException($"read API: {bucket} — {detail}"));
 
+    static readonly string? RefusalLog = Environment.GetEnvironmentVariable("PLANK_MATRIX_REFUSALS");
+    [ThreadStatic] static string? _file;
+    /// <summary>Current input name for the refusal log (set by the reader target).</summary>
+    public static string? CurrentFile { get => _file; set => _file = value; }
+
+    /// <summary>Counts a refusal; with PLANK_MATRIX_REFUSALS=path also logs file, API, CLR type, column types and the exception.</summary>
+    static void Refused(Exception error, string api, LeafColumn? leaf, string clr)
+    {
+        Refusals++;
+        if (RefusalLog is null)
+            return;
+        var line = string.Join('\t', CurrentFile ?? "?", api, clr, leaf?.Path ?? "-",
+            leaf?.PhysicalType.ToString() ?? "-", leaf is null ? "-" : Describe(leaf), error.GetType().Name,
+            error.Message.Replace('\n', ' ').Replace('\t', ' '));
+        lock (typeof(ReadApiMatrix))
+            File.AppendAllText(RefusalLog, line + "\n");
+    }
+
     static bool IsRefusal(Exception error)
         => error is NotSupportedException or InvalidOperationException or InvalidCastException or OverflowException
             or CorruptParquetException;
@@ -356,7 +374,7 @@ public static class ReadApiMatrix
             }
             catch (Exception error) when (IsRefusal(error))
             {
-                Refusals++;
+                Refused(error, nullable ? "Column<T?>" : "Column<T>", leaf, typeof(T).Name);
                 return false;
             }
             Compare(nullable ? "RowGroup.Column<T?>" : "RowGroup.Column<T>", where, leaf, column, values, presentOnly: false);
@@ -387,7 +405,7 @@ public static class ReadApiMatrix
             }
             catch (Exception error) when (IsRefusal(error))
             {
-                Refusals++;
+                Refused(error, "NestedColumn<T>", leaf, typeof(T).Name);
                 return false;
             }
             if (entry != column.EntryCount)
@@ -472,7 +490,7 @@ public static class ReadApiMatrix
         }
         catch (Exception error) when (IsRefusal(error))
         {
-            Refusals++;
+            Refused(error, api, null, probe.Name);
             return;
         }
         RowReads++;
@@ -535,7 +553,7 @@ public static class ReadApiMatrix
         }
         catch (Exception error) when (IsRefusal(error) || error is ArgumentException)
         {
-            Refusals++;
+            Refused(error, "converter schema", null, "converter");
             return;
         }
         using (converted)
@@ -580,7 +598,7 @@ public static class ReadApiMatrix
         }
         catch (Exception error) when (IsRefusal(error))
         {
-            Refusals++;
+            Refused(error, "Column<Box<T>>", leaf, typeof(T).Name);
             return;
         }
         ConverterReads++;

@@ -60,6 +60,10 @@ on them.
   `AlpEncoding` rents the vector offsets (pages > 262,144 values) before renting the encoded buffer and page writer,
   outside its try: when the second rent throws, the first buffer is never returned. Other encoders return everything;
   the writer still faults cleanly. Repro: [`repros/encoder-scratch-leak-on-rent-failure/`](repros/encoder-scratch-leak-on-rent-failure/). Low.
+- **Nanosecond timestamps before 1970 round differently for INT64 NANOS and INT96** (logical limits): INT64
+  `TIMESTAMP(NANOS)` truncates toward zero (raw / 100, deliberate per a code comment), INT96 floors; the same instant
+  reads one tick apart (-1 ns is the epoch itself from INT64, 1969-12-31 23:59:59.9999999 from INT96 and pyarrow).
+  Repro: [`repros/nanosecond-rounding-int64-vs-int96/`](repros/nanosecond-rounding-int64-vs-int96/). Low.
 - Minor: a page of 2147479489..2147483647 bytes (legal) is refused with the pool's
   `ArgumentOutOfRangeException: Buffer length must be <= 2147479488 (minimumByteLength)` from the read API instead of
   a `NotSupportedException` like other oversize pages (HCK1, zero-filler pages near Int32.MaxValue; repro case B's cursor line).
@@ -319,6 +323,25 @@ capacity 1-600), the per-row-group writer over several row groups (#304), the da
 fault-free): every fault surfaced with the injected exception in its chain, no hang, no double return, nothing written to
 the stream after the fault, every fault-free file and every fresh writer on the same pool afterwards read back exactly;
 one library finding, the encoder scratch leak above (counted as `knownEncoderLeaks` unless `PLANK_RGL1_STRICT_FAULTS=1`).
+Logical types at their limits on foreign files (`fuzz/tools/logical-limits.py`: pyarrow DECIMAL(1..38, scale 0..p) as
+FLBA/INT32/INT64/dictionary with +-(10^p-1) and the smallest steps, DECIMAL256(76), TIMESTAMP ms/us/ns naive/UTC/offset
+at int64 min/max, 0001/9999, pre-1970, INT96 at the ns range ends and at 9999 (us), DATE32 at int32 min/max, TIME32/64
+at 0 / last tick / outside the day, UUID all-zero/all-FF, FLOAT16 extremes, INT8..UINT64 limits, DURATION; DuckDB
+HUGEINT/UHUGEINT (written as DOUBLE), DECIMAL(38,0/10/38) incl. +-79228162514264337593543950335/6, TIMESTAMP/_S/_MS/_NS/TZ
+at their ranges and +-infinity, DATE +-infinity, TIME 24:00:00, TIMETZ, UUID, INTERVAL, unsigned/signed limits, nested;
+V1/V2/ZSTD; 135 files, 125 <= 8 KB as `reader-foreign-seeds/limits-*`). `fuzz/tools/logical-limits-check` reads every
+leaf through Column<T?> / NestedColumn<T> as int/long/double/float, DateTime, DateTimeOffset, DateOnly, TimeOnly,
+TimeSpan, decimal, Guid, ulong, uint, Half, Int128, and `logical-limits-compare.py` derives each expected value from
+pyarrow by the spec: 630 values equal, every out-of-CLR-range value refused with CorruptParquetException ("outside the
+range representable by a date and time / a date / a time of day": 27 refusals, never a wrapped value), the rest binding
+diagnostics or NotSupported (decimal precision > 29; TimeSpan/Half/Int128 are not supported CLR types). The reader
+target (all read paths vs Arrow, with the new `PLANK_FUZZ_TRACE_REJECT=1` and `PLANK_MATRIX_REFUSALS=<file>` logs) also
+agrees on all 112 accepted files. One finding (nanosecond rounding above). Notes: a valid file holding one timestamp,
+date or time outside the CLR range is refused as CorruptParquetException even though the file is not corrupt (Column<long>
+reads it; NotSupported would describe it better); DuckDB V2 DELTA_BINARY_PACKED pages of full-range INT32 values (deltas
+past int32) are refused by Plank ("minimum delta exceeds the supported maximum") and by Arrow ("InitBlock EOF") alike;
+Guid on an INT32/INT64 column is refused with the misleading "contains variable-length bytes and must be read as
+'System.Byte'".
 Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
 throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004

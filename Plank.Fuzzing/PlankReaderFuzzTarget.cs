@@ -225,6 +225,8 @@ public static class PlankReaderFuzzTarget
             // PLANK_FUZZ_TRACE_INVALID_OPERATION=1 lists every swallowed InvalidOperationException
             // so each message can be classified as API misuse or as a leaked internal assertion.
             budget?.Check();
+            if (TraceReject)
+                Console.Error.WriteLine($"REJECT\t{ReadApiMatrix.CurrentFile}\t{ex.GetType().Name}\t{ex.Message.Replace('\n', ' ')}\t{ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
             if (ex is InvalidOperationException && TraceInvalidOperation)
                 Console.Error.WriteLine($"INVALIDOP\t{ex.GetType().Name}\t{ex.Message.Replace('\n', ' ')}\t{ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
         }
@@ -252,6 +254,9 @@ public static class PlankReaderFuzzTarget
             && BindingDiagnostics.Any(d => ex.Message.Contains(d, StringComparison.Ordinal)),
         _ => false
     };
+
+    // PLANK_FUZZ_TRACE_REJECT=1 lists every rejected input with its exception (refusal classification).
+    static readonly bool TraceReject = Environment.GetEnvironmentVariable("PLANK_FUZZ_TRACE_REJECT") == "1";
 
     static readonly bool TraceInvalidOperation =
         Environment.GetEnvironmentVariable("PLANK_FUZZ_TRACE_INVALID_OPERATION") == "1";

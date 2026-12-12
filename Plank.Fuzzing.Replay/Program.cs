@@ -132,6 +132,7 @@ static class Program
             try
             {
                 data = File.ReadAllBytes(files[i]);
+                ReadApiMatrix.CurrentFile = Path.GetFileName(files[i]);
             }
             catch (IOException)
             {
