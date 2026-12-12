@@ -82,24 +82,41 @@ internal static class ForeignEvolutionCases
         if (data.Length < 4) return;
         var jsonLength = BinaryPrimitives.ReadInt32LittleEndian(data);
         if (jsonLength <= 0 || jsonLength > data.Length - 4) return;
-        JsonDocument doc;
-        try { doc = JsonDocument.Parse(data.Slice(4, jsonLength).ToArray()); }
-        catch (JsonException) { return; }
+        // A mutated sidecar (AFL / guard-mutate-writer) is invalid input: System.Text.Json throws JsonException,
+        // InvalidOperationException (invalid UTF-8, wrong value kind) or KeyNotFoundException for it.
         var file = data[(4 + jsonLength)..].ToArray();
-        using var _ = doc;
-        var cols = new Dictionary<string, string?[]>();
-        foreach (var p in doc.RootElement.GetProperty("cols").EnumerateObject())
-            cols[p.Name] = p.Value.EnumerateArray().Select(static v => v.ValueKind == JsonValueKind.Null ? null : v.GetString()).ToArray();
-        var writer = doc.RootElement.TryGetProperty("writer", out var w) ? w.GetString() : "?";
-        var rows = doc.RootElement.GetProperty("rows").GetInt32();
-
-        // The file's own schema (Plank's reader must accept a foreign writer's footer).
-        ParquetSchema fileSchema;
-        using (var reader = new ParquetReader())
+        Dictionary<string, string?[]> cols;
+        string? writer;
+        int rows;
+        try
         {
+            using var doc = JsonDocument.Parse(data.Slice(4, jsonLength).ToArray());
+            cols = new Dictionary<string, string?[]>();
+            foreach (var p in doc.RootElement.GetProperty("cols").EnumerateObject())
+                cols[p.Name] = p.Value.EnumerateArray().Select(static v => v.ValueKind == JsonValueKind.Null ? null : v.GetString()).ToArray();
+            writer = doc.RootElement.TryGetProperty("writer", out var w) ? w.GetString() : "?";
+            rows = doc.RootElement.GetProperty("rows").GetInt32();
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or ArgumentException)
+        {
+            return;
+        }
+
+        // The file's own schema. A file Plank rejects as corrupt (a mutated foreign file) is invalid input for this route:
+        // reader robustness is MET1 / structured territory, EVF1 checks the evolution rules on readable files.
+        ParquetSchema fileSchema;
+        try
+        {
+            using var reader = new ParquetReader();
             reader.Reset(new MemoryReadSource(file));
             fileSchema = reader.Schema;
         }
+        catch (Exception e) when (e is CorruptParquetException or NotSupportedException or EndOfStreamException)
+        {
+            return;
+        }
+        if (cols.Values.Any(c => c.Length != rows))
+            return;
         var describe = string.Join(" ", fileSchema.LeafColumns.Select(static l =>
             $"{l.Path}:{l.PhysicalType}/{l.LogicalType?.ToString() ?? "-"}/{(l.MaxDefinitionLevel > 0 ? "opt" : "req")}"));
         var seed = data.Length > 0 ? data[^1] : 0;
@@ -125,8 +142,8 @@ internal static class ForeignEvolutionCases
         {
             var options = new RowReaderOptions { Execution = new ParquetExecutionOptions { WorkerCount = rng.Next(1, 3) }, MaxReadAheadRowGroups = rng.Next(0, 2) };
             var what = $"EVF1 {writer} [{describe}] policy={Show(policy)} workers={options.Execution.WorkerCount} ahead={options.MaxReadAheadRowGroups}";
-            Check(what + " rowA", EvfRowA.Schema, fileSchema, policy, cols, rows, () => ReadA(file, options, policy));
-            Check(what + " rowB", EvfRowB.Schema, fileSchema, policy, cols, rows, () => ReadB(file, options, policy));
+            Check(what + " rowA", file, EvfRowA.Schema, fileSchema, policy, cols, rows, () => ReadA(file, options, policy));
+            Check(what + " rowB", file, EvfRowB.Schema, fileSchema, policy, cols, rows, () => ReadB(file, options, policy));
         }
     }
 
@@ -197,7 +214,7 @@ internal static class ForeignEvolutionCases
 
     static readonly string[] Names = ["id", "i32", "i64", "f64", "f32", "s", "ts", "tz", "d", "dec", "extra"];
 
-    static void Check(string what, ParquetSchema rowSchema, ParquetSchema fileSchema, ParquetSchemaEvolutionOptions? policy,
+    static void Check(string what, byte[] file, ParquetSchema rowSchema, ParquetSchema fileSchema, ParquetSchemaEvolutionOptions? policy,
         Dictionary<string, string?[]> cols, int rows, Func<List<object?[]>> read)
     {
         _reads++;
@@ -214,6 +231,11 @@ internal static class ForeignEvolutionCases
         try
         {
             got = read();
+        }
+        catch (CorruptParquetException e) when (ColumnarRejects(file))
+        {
+            _ = e; // a corrupt (mutated) file: the columnar reader rejects it too
+            return;
         }
         catch (Exception e) when (e is InvalidOperationException or NotSupportedException && e is not EvfException)
         {
@@ -249,6 +271,30 @@ internal static class ForeignEvolutionCases
                     throw new EvfException($"{what}: column '{name}' row {r}: row reader {Describe(value)}, pyarrow {want ?? "null"}.");
             }
         }
+    }
+
+    /// <summary>Whether Plank's columnar reader rejects the file as corrupt (every leaf, every row group).</summary>
+    static bool ColumnarRejects(byte[] file)
+    {
+        try
+        {
+            using var reader = new ParquetReader();
+            reader.Reset(new MemoryReadSource(file));
+            for (var g = 0; g < reader.RowGroups.Count; g++)
+                foreach (var leaf in reader.Schema.LeafColumns)
+                    switch (leaf.PhysicalType)
+                    {
+                        case ParquetPhysicalType.Int32: foreach (var b in reader.RowGroups[g].Column<int?>(leaf)) _ = b.Values.Length; break;
+                        case ParquetPhysicalType.Int64: foreach (var b in reader.RowGroups[g].Column<long?>(leaf)) _ = b.Values.Length; break;
+                        case ParquetPhysicalType.Float: foreach (var b in reader.RowGroups[g].Column<float?>(leaf)) _ = b.Values.Length; break;
+                        case ParquetPhysicalType.Double: foreach (var b in reader.RowGroups[g].Column<double?>(leaf)) _ = b.Values.Length; break;
+                        case ParquetPhysicalType.Boolean: foreach (var b in reader.RowGroups[g].Column<bool?>(leaf)) _ = b.Values.Length; break;
+                        default: foreach (var b in reader.RowGroups[g].Column<byte>(leaf)) _ = b.Count; break;
+                    }
+            return false;
+        }
+        catch (CorruptParquetException) { return true; }
+        catch (NotSupportedException) { return false; }
     }
 
     static bool IsDefault(object? v) => v switch
