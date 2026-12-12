@@ -374,6 +374,12 @@ Rotation 2: MET1 checked 200,000 inputs (30.5M checked accesses, 0 violations); 
 the foreign + limits seeds 132,447 mutants (445M checked accesses): only the canary (one PLANK-OOB at the INT64 11-bit
 literal core, the known canary site) and #293; writer-matrix 90,913 mutants (normal): canary only. RGL1/CON1 shards were
 OOM-killed (native pool memory in 3-5 GiB pods, harness sizing, no result) and are rerun in smaller chunks.
+Rotation 3: MET1 1,200,000 inputs (22.2M path checks; checked build 304M accesses, 0 violations), RGL1 32,000 inputs
+(3,849 fault runs, 2,139 fired, 0 writes after a fault, 1,015 retries refused, 8 known encoder leaks; checked build 286M
+accesses, 0 violations), CON1 35 inputs in 5-input chunks (429 concurrent writes / 249 reads exact; inputs 35-39 of the
+seed set exceed 5 GiB: the poisoning pool quarantines every returned buffer until the run ends, a harness sizing limit),
+structured mutator 717,519 mutants (foreign seeds normal + checked, writer-matrix): only the canary and #293.
+Plank master moved to 166c90e (#322: release workflow only, no library change): no rerun needed.
 Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
 throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
