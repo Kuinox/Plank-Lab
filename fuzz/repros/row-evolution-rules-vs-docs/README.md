@@ -22,4 +22,3 @@ dotnet run -c Release --project fuzz/repros/row-evolution-rules-vs-docs
 optional INT32 (no nulls) -> int, Repetition=AllowRequiredToOptionalAndOptionalToRequired -> InvalidOperationException: Column 'v' became optional, but row API non-null materialization is not safe.
 INT64 -> int, PhysicalTypes+MaterializedTypes=AllowCompatible          -> InvalidOperationException: Column 'v' changed physical type from Int32 to Int64, and no compatible materialization is available.
 ```
-(The second message also names the types the wrong way round: the file column is INT64, the property INT32.)
