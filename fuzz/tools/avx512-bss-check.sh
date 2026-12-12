@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the #300 AVX-512 BYTE_STREAM_SPLIT decoder for real (needs a CPU with AVX-512F, e.g. kuinox-desktop):
-# BSA1 seeds (Plank round trips + Arrow, three read APIs) and every reader seed with a BSS column, with the default ISA
+# BSA1 seeds and random BSA1 inputs (Plank round trips + Arrow, three read APIs, tier mirror), with the default ISA
 # and with AVX-512 disabled as the reference tier (DOTNET_EnableAVX512F=0). Both runs must report 0 faults.
 # Usage: fuzz/tools/avx512-bss-check.sh <Plank.Fuzzing.Replay dir> [random-input-count]
 set -euo pipefail
