@@ -30,6 +30,17 @@ on them.
   range checks: ArgumentOutOfRange / Overflow where the reader reports CorruptParquetException (7/7 probed cases);
   out-of-range TIME(NANOS) values are even accepted and written into the new file (retained raw, never checked).
   Repro: [`repros/append-latest-out-of-range/`](repros/append-latest-out-of-range/). Low.
+- **Row reader returns another chunk's values where the column readers reject the chunk** (MET1, metadata trust): a
+  `dictionary_page_offset` pointing at an earlier chunk's data page makes `Column<T?>`/`NestedColumn<T>` throw
+  CorruptParquetException (a page overruns the declared chunk) while the generated row reader stops after the row
+  group's row count and silently returns the earlier chunk's values. Arrow follows the offset too. Detectable: the
+  declared dictionary offset holds a data page and data_page_offset lies outside the declared chunk.
+  Repro: [`repros/row-reader-trusts-chunk-start/`](repros/row-reader-trusts-chunk-start/). Medium.
+- **Page-location scan ignores the row group's num_rows; pruned reads return extra or missing rows** (MET1): with a
+  lying total_compressed_size and no offset index, the scan lists another chunk's pages (first_row beyond num_rows) or
+  too few pages without error; a page-pruned read then returns 80 values for a 66-row row group, or silently misses
+  rows, where the unpruned read throws CorruptParquetException (value count vs the chunk's declared count, a check the
+  cursor skips under a pruner). Repro: [`repros/pruned-scan-ignores-row-count/`](repros/pruned-scan-ignores-row-count/). Medium.
 - Minor: a page of 2147479489..2147483647 bytes (legal) is refused with the pool's
   `ArgumentOutOfRangeException: Buffer length must be <= 2147479488 (minimumByteLength)` from the read API instead of
   a `NotSupportedException` like other oversize pages (HCK1, zero-filler pages near Int32.MaxValue; repro case B's cursor line).

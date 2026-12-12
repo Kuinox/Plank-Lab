@@ -233,6 +233,14 @@ public static class PlankWriterFuzzTarget
             return;
         }
 
+        if (data.Length >= 1 + MetadataTrustCases.Magic.Length
+            && data[0] == MetadataTrustCases.Marker
+            && data.Slice(1, MetadataTrustCases.Magic.Length).SequenceEqual(MetadataTrustCases.Magic))
+        {
+            MetadataTrustCases.Execute(data[(1 + MetadataTrustCases.Magic.Length)..]);
+            return;
+        }
+
         if (data.Length >= 1 + ConcurrencyCases.Magic.Length
             && data[0] == ConcurrencyCases.Marker
             && data.Slice(1, ConcurrencyCases.Magic.Length).SequenceEqual(ConcurrencyCases.Magic))
