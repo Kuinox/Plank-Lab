@@ -125,6 +125,8 @@ internal static class WriterTypeMatrixCases
     // Splits [0, count) into `groups` consecutive non-empty slices.
     static int[] Boundaries(Cur c, int count, int groups)
     {
+        if (count <= 0)
+            return [0, 0]; // an empty column is one empty row group (Int(1, 0) would be an invalid draw)
         groups = Math.Max(1, Math.Min(groups, count));
         var cuts = new SortedSet<int> { 0, count };
         while (cuts.Count < groups + 1)
