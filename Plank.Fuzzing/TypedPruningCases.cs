@@ -443,6 +443,13 @@ internal static class TypedPruningCases
         }
 
         _files++;
+        if (Keep is { } keep)
+        {
+            // PLANK_PTY1_KEEP=<dir>: keep every written file for the pyarrow filter cross-check (fuzz/tools/pty1-pyarrow.py).
+            Directory.CreateDirectory(keep);
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(file))[..16];
+            File.WriteAllBytes(Path.Combine(keep, $"{name}-{hash}.parquet"), file);
+        }
         FullValueOracle.VerifyWritten(file); // statistics / page index / bloom vs Arrow-decoded values, on every output
         Check(c, what, file, all, bloom, optional);
     }
@@ -612,6 +619,8 @@ internal static class TypedPruningCases
             }
         }
     }
+
+    static readonly string? Keep = Environment.GetEnvironmentVariable("PLANK_PTY1_KEEP");
 
     static readonly bool SelfTest = Environment.GetEnvironmentVariable("PLANK_PTY1_SELFTEST") == "1";
 
