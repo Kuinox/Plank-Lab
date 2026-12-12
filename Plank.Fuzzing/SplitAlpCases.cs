@@ -26,7 +26,7 @@ internal static class SplitAlpCases
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"BSA1 runs={_runs} valuesChecked={_values} mirrored={_mirrored} avx512={System.Runtime.Intrinsics.X86.Avx512F.IsSupported}");
+                $"BSA1 runs={_runs} valuesChecked={_values} mirrored={_mirrored} specAlpPages={_specAlpPages} specFiles={AlpSpecPages.Files} specFileValues={AlpSpecPages.Values} specMutants={AlpSpecPages.Mutants} specMutantRejects={AlpSpecPages.MutantRejects} specMutantAccepts={AlpSpecPages.MutantAccepts} specAlpValues={_specAlpValues} nonAlpPages={_nonAlpPages} avx512={System.Runtime.Intrinsics.X86.Avx512F.IsSupported}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -137,6 +137,7 @@ internal static class SplitAlpCases
         _runs++;
         var c = new Cur(data);
         MirrorTiers(c);
+        AlpSpecPages.Execute(c.Int, c.Long);
         var options = new ParquetWriterOptions
         {
             TargetDataPageSizeBytes = c.Pick(64u, 100u, 512u, 4096u, 1u << 20),
@@ -216,6 +217,71 @@ internal static class SplitAlpCases
             Optional(group, 7, (double?[])w[7], where);
             Required(group, 8, (double[])w[8], where);
         }
+
+        // Every ALP page through the independent specification decoder (ReferenceAlp): no other reader supports ALP.
+        if (Environment.GetEnvironmentVariable("PLANK_BSA1_BSS_ONLY") != "1")
+        {
+            using var physical = new Plank.Reading.Physical.ParquetFileReader();
+            physical.Reset(new Plank.Reading.MemoryReadSource(bytes));
+            for (var g = 0; g < groups; g++)
+            {
+                var w = written[g];
+                SpecAlp(physical, g, 5, true, ((double[])w[5]).Select(v => (ulong)BitConverter.DoubleToInt64Bits(v)), where);
+                SpecAlp(physical, g, 6, false, ((float?[])w[6]).Where(v => v.HasValue).Select(v => (ulong)(uint)BitConverter.SingleToInt32Bits(v!.Value)), where);
+                SpecAlp(physical, g, 7, true, ((double?[])w[7]).Where(v => v.HasValue).Select(v => (ulong)BitConverter.DoubleToInt64Bits(v!.Value)), where);
+            }
+        }
+    }
+
+    static long _specAlpPages, _specAlpValues, _nonAlpPages;
+
+    static void SpecAlp(Plank.Reading.Physical.ParquetFileReader physical, int g, int column, bool isDouble,
+        IEnumerable<ulong> present, string where)
+    {
+        var decoded = new List<ulong>();
+        var allAlp = true;
+        using var cursor = physical.OpenPages(g, column);
+        while (cursor.MoveNext())
+        {
+            var header = cursor.CurrentHeader;
+            if (header.Type is not (Plank.Reading.PageHeaderType.DataPage or Plank.Reading.PageHeaderType.DataPageV2))
+                continue;
+            if (header.Encoding != EncodingKind.Alp)
+            {
+                allAlp = false;
+                _nonAlpPages++;
+                continue;
+            }
+            var payload = cursor.CurrentPayload;
+            int skip;
+            if (header.Type == Plank.Reading.PageHeaderType.DataPageV2)
+                skip = checked((int)(header.RepetitionLevelsByteLength + header.DefinitionLevelsByteLength));
+            else
+                skip = Schema.LeafColumns[column].MaxDefinitionLevel > 0
+                    ? 4 + System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(payload)
+                    : 0;
+            ulong[] values;
+            try
+            {
+                values = ReferenceAlp.Decode(payload[skip..], isDouble);
+            }
+            catch (ReferenceAlp.AlpSpecException e)
+            {
+                Fail($"column {Schema.LeafColumns[column].Path} group {g}: Plank wrote an ALP page the specification decoder rejects: {e.Message} ({where})");
+                return;
+            }
+            _specAlpPages++;
+            decoded.AddRange(values);
+        }
+        if (!allAlp)
+            return;
+        var want = present.ToList();
+        _specAlpValues += decoded.Count;
+        if (decoded.Count != want.Count)
+            Fail($"column {Schema.LeafColumns[column].Path} group {g}: specification decoder reads {decoded.Count} values, {want.Count} written ({where})");
+        for (var i = 0; i < want.Count; i++)
+            if (decoded[i] != want[i])
+                Fail($"column {Schema.LeafColumns[column].Path} group {g}: specification decoder value {i} is 0x{decoded[i]:X}, written 0x{want[i]:X} ({where})");
     }
 
     static bool Same<T>(T a, T b) => (a, b) switch

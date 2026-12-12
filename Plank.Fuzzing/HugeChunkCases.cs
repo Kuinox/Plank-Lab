@@ -52,7 +52,7 @@ internal static class HugeChunkCases
 
     // ---- Thrift compact writer ---------------------------------------------------------------------
 
-    sealed class Thrift
+    internal sealed class Thrift
     {
         readonly List<byte> _b = [];
         readonly Stack<short> _last = new();

@@ -128,7 +128,20 @@ Fix-sibling review with no new defect: #278 (read-ahead binding copy), #281, #28
 checks the column index), #294 (single nested level decoder), #295, #298, #299, #303x#306 (discarded Append rows are fully
 cleared), #304x#218 (retained latest-row-group values cleared after use, repeated columns refused). Observation, not
 reproduced: SchemaElement field 7 (scale) resets an earlier field 8 (precision), so out-of-id-order fields would lose
-the precision (writers emit fields in id order). Still open: the real AVX-512 run of #300
+the precision (writers emit fields in id order). ALP (#301) now has an independent oracle: `ReferenceAlp.cs`, a decoder written from parquet-format AlpEncoding.md
+(no Arrow/ParquetSharp reader supports ALP). (1) Every ALP page Plank writes decodes bit-exactly with it (BSA1:
+17k pages, 16M values). (2) BSA1 "spec pages" (`AlpSpecPages.cs`) encode pages Plank never writes (vector sizes
+2^3..2^15, bit widths 0..64/32 incl. all-ones deltas, wrapping frame of reference, 0..n exceptions, counts at vector
+boundaries, 1-3 pages, REQUIRED/OPTIONAL) and Plank must read what the spec decoder reads: 3,000 files / 17.7M values
+exact. (3) Half of them get one mutation (truncation, trailing bytes, num_elements, log2 vector size, mode bytes,
+exponent/factor, exception count/position, bit width, vector offset, frame of reference, random byte): 1,514 mutants,
+the 480 the spec decoder rejects are all CorruptParquetException in Plank, the 942 it accepts read identically.
+Sibling audit (fix patterns of #276-#306, siblings probed): #276 every slot site grows; #280 every public struct's
+default instance (129 members + 9 ref-struct members) refuses with InvalidOperation/ObjectDisposed; #282/#306 the dataset
+writer clears its slots fully; #286 every metadata value type read twice compares equal; #287 readers treat
+WorkerCount <= 0 as one worker; #289 unsigned 8/16/32/64 crossing the sign bit, 4 encodings x 4 orders x 2 page
+versions through the full-value oracle (116 files, 6,608 pages) clean; #290 all remaining ColumnStatistics.Empty sites
+are value-less; #298 sibling found in the appender (above). Still open: the real AVX-512 run of #300
 (`fuzz/tools/avx512-bss-check.sh`; `agents/delta/campaign/avx512.sh` as a job on kuinox-desktop).
 
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
