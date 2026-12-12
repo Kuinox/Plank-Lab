@@ -90,16 +90,27 @@ Sweep results on b822735 are recorded below as they come in.
   `LGR1` external-source route accept a rejection only when Plank's reader independently rejects the embedded
   (mutated) file, and `LGR1` compares the append with the values Plank read from the source (a mutated value in the
   fixture was reported as "Replacement-offset append changed values").
-- Sweep coverage so far (ovh jobs, results in `agents/sweep/results/` of the shared workspace, not committed): every
-  committed seed directory (8,656 reader inputs, 1,463 writer, 1,284 merger) plus 3,000/1,500/1,500 fresh mutants through
-  the normal build, the checked-access build (default = AVX2, SSE, scalar tiers) and the guard build (end mode). Reader
-  side: only the two items above (canary + #293). Writer side: only harness drift (fixed in d04d533), delta's HCK1
-  findings and the segment-table OOM. Structured page mutator (twin-path + Arrow oracles): ~120k mutants on the normal
-  build and ~70k on the checked build so far: every one of the ~450 SFINDINGs and all 33 checked-build deaths
-  (PLANK-OOB at `ColumnChunkReader.cs:3941/3943/3952/4113`, all inside `DecodeDictionaryLiteralIndexes*` called from the
-  generic `DecodeDictionaryIndexesIntoBuffer<T>`) are the canary (`hybrid-overflow` on dictionary-index streams) or the
-  #293 empty literal run (`v2-level-lengths` / `values-havoc` shifting the index stream to bit width 0 + header `0x01`),
-  re-found independently ~20 times. No other class.
+- **Sweep coverage on b822735 (agent sweep; logs in `agents/sweep/results/` of the shared workspace, not committed).**
+  - Every committed seed directory (8,682 reader inputs, 1,489 writer, 1,310 merger) through writer/reader/merger under
+    the normal build, the checked-access build (default = AVX2, SSE, scalar tiers) and the guard build (end mode), plus
+    fresh mutants: 7,000 reader, 19,800 writer/merger (`mutate-decoder-seeds.py`, `guard-mutate-writer.py`, 7 bases).
+    Reader/merger side: only the canary and #293 above. Writer side after the harness fixes (d04d533, 1dbdea2, 9a3e01d):
+    only delta's HCK1 findings and the segment-table OOM (6 mutants, all `chunk=1B`; in a long batch process without a
+    heap limit it also OOM-killed one 8 GiB pod).
+  - Structured page mutator with the twin-path + Arrow oracles: **~520k mutants** (243k normal build, 92k checked AVX2,
+    61k each checked SSE, checked scalar, guard-arrays build; 5,205 seeds). Every SFINDING (~1,100, incl. 5 "values for
+    impossible data") and every one of the 42 checked-build deaths (PLANK-OOB in `DecodeDictionaryLiteralIndexes*`, incl.
+    the 11-bit Int32/Int64 and wide-scalar kernels, always under the generic `DecodeDictionaryIndexesIntoBuffer<T>`) is
+    the canary class (`hybrid-overflow` on dictionary-index streams); the ~80 others are the #293 empty literal run
+    (`v2-level-lengths` / `values-havoc` shifting the index stream to bit width 0 + header `0x01`). No other class; the
+    guard-arrays build saw no death (the canary is an in-buffer over-read).
+  - Scale driver tier 0, 40 seeds per mode: columnar, row, rollover, dataset, dataconc, concurrency, nested, append,
+    arrow, rgwriter (groups now above `RowApiInitialRowCapacity`), types, nestedtypes, arrowtypes, evolve (read-ahead +
+    Guid default now strict), rowtypes, datatypes, merge: **0 findings**. `big` (6 seeds incl. 3 x variant 2, a > 2 GB
+    chunk now read back strictly, #292): 0 findings. `manyrows`: 38/40 pass; seeds 335003 and 335031 (2^27-row groups,
+    up to 2^32+3 rows) hit `OutOfMemoryException` in an 8 GiB pod (the driver itself holds ~1.7 GB of per-group arrays;
+    resource limit, rerun with 24 GiB below). Scale `repro` cases: untruncated statistics, per-row-group retention,
+    TIME(NANOS), Guid default, INT96 read-ahead all behave as fixed.
 - Every other committed repro of an earlier finding replays clean through writer/reader/merger on the normal build, and
   the scale driver's `repro` cases (untruncated statistics, per-row-group retention, TIME(NANOS)) behave as fixed.
 
