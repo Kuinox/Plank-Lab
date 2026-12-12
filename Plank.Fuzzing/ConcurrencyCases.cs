@@ -25,7 +25,7 @@ internal static class ConcurrencyCases
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"CON1 runs={_runs} concurrentWrites={_writes} concurrentReads={_reads} rows={_rows} datasets={_datasets} datasetFiles={_datasetFiles}");
+                $"CON1 runs={_runs} concurrentWrites={_writes} concurrentReads={_reads} rows={_rows} datasets={_datasets} datasetFiles={_datasetFiles} lifecycles={_lifecycles} parts={_parts} mergedPartitions={_merged}");
     }
 
     static void Fail(string message) => throw new InvalidOperationException("CON1: " + message);
@@ -60,7 +60,7 @@ internal static class ConcurrencyCases
     {
         _runs++;
         var cursor = new PlankRowApiFuzzTarget.Cursor(data);
-        var kind = cursor.NextInt(0, 4);
+        var kind = cursor.NextInt(0, 5);
         var count = cursor.NextInt(0, 4) switch { 0 => cursor.NextInt(0, 50), 1 => cursor.NextInt(50, 2000), _ => cursor.NextInt(2000, 20000) };
         var writers = cursor.NextInt(2, 7);
         var readers = cursor.NextInt(2, 7);
@@ -75,6 +75,8 @@ internal static class ConcurrencyCases
         var datasetPending = (uint)cursor.NextInt(0, 40);
         var datasetAppendLatest = cursor.NextBool();
         var datasetSecond = cursor.NextInt(0, 4) == 0 ? 0 : cursor.NextInt(1, 300);
+        var fileTarget = (ulong)(cursor.NextInt(0, 3) switch { 0 => cursor.NextInt(1, 2048), 1 => cursor.NextInt(2048, 200_000), _ => 64 << 20 });
+        var projectionMask = cursor.NextInt32() | 1;
         var settings = $"count={count} writers={writers} readers={readers} capacity={capacity} target={target} poison={usePoison} append={useAppend} pressure={pressure}";
         switch (kind)
         {
@@ -132,6 +134,17 @@ internal static class ConcurrencyCases
                         return i == want.Count ? null : $"{i} rows, {want.Count} written";
                     },
                 }, rows, capacity, target, writers, readers, usePoison, useAppend, pressure, seed, settings);
+                break;
+            }
+            case 4:
+            {
+                var c = cursor;
+                var first = new RowFuzzWide[count];
+                for (var i = 0; i < count; i++) first[i] = RowFuzzWideOps.Generate(ref c, i);
+                var second = new RowFuzzWide[datasetSecond];
+                for (var i = 0; i < second.Length; i++) second[i] = RowFuzzWideOps.Generate(ref c, count + i);
+                DatasetLifecycle(first, second, datasetPartitions, datasetPending, fileTarget, projectionMask, capacity, target, writers,
+                    usePoison, seed, settings);
                 break;
             }
             case 3:
@@ -270,6 +283,150 @@ internal static class ConcurrencyCases
             foreach (var t in threads)
                 if (!t.Join(TimeSpan.FromMinutes(5)))
                     failures.Enqueue("a dataset writer thread did not finish within 5 minutes (deadlock?)");
+            if (!failures.IsEmpty)
+                Fail($"iteration {iteration}: {string.Join(" | ", failures.Take(4))} ({where})");
+            if (poison is not null && poison.Outstanding != 0)
+                Fail($"iteration {iteration}: {poison.Outstanding} pooled buffers not returned ({where})");
+        }
+    }
+
+    static long _lifecycles, _parts, _merged;
+
+    /// <summary>
+    /// Dataset lifecycle: two sessions write a partitioned dataset with a DatasetFilePath and a small TargetFileSizeBytes
+    /// (rollover into numbered part files; session 2 names its own parts), concurrently in `writers` replicas that must
+    /// be byte-identical to a serial one. Per partition: every part passes the Arrow oracle and the parts in order hold
+    /// the partition's rows (session 1 then 2); the parts are merged (ParquetFileMerger) into one file that passes the
+    /// Arrow oracle and reads back the same rows, also through a drawn column projection. RowFuzzWide carries a value
+    /// converter column (Tag) and four decimal layouts.
+    /// </summary>
+    static void DatasetLifecycle(RowFuzzWide[] first, RowFuzzWide[] second, int partitions, uint pending, ulong fileTarget,
+        int projectionMask, int capacity, ulong target, int writers, bool usePoison, int seed, string settings)
+    {
+        _lifecycles++;
+        _rows += first.Length + second.Length;
+        var where = $"lifecycle partitions={partitions} fileTarget={fileTarget} pending={pending} mask=0x{projectionMask:x} {settings}";
+        Dictionary<string, byte[]> Session(IParquetBufferPool pool, uint parallelism)
+        {
+            var store = new InMemoryFileStore();
+            var session = 0;
+            foreach (var rows in new[] { first, second })
+            {
+                var tag = session++;
+                var files = Enumerable.Range(0, 3).Select(_ => new InMemoryDatasetFile(store)).ToArray();
+                var writerOptions = new ParquetWriterOptions
+                {
+                    RowApiInitialRowCapacity = capacity, TargetRowGroupSizeBytes = target, RowApiMaxParallelism = parallelism,
+                    BufferPool = pool, TargetFileSizeBytes = fileTarget,
+                };
+                var options = new Plank.Dataset.DatasetWriterOptions { WriterOptions = writerOptions, PendingRowCapacity = pending };
+                RowFuzzWide.Route route = (RowFuzzWide row, IParquetBufferPool _, out ParquetBuffer? allocation) =>
+                {
+                    allocation = null;
+                    return PartitionKeys[PartitionOf(row, partitions)];
+                };
+                Plank.Dataset.DatasetFilePath path = (ReadOnlySpan<byte> key, ulong index, IParquetBufferPool _, out ParquetBuffer? allocation) =>
+                {
+                    allocation = null;
+                    return System.Text.Encoding.UTF8.GetBytes($"{System.Text.Encoding.UTF8.GetString(key)}/s{tag}-{index:D6}");
+                };
+                using var writer = RowFuzzWide.CreateDatasetWriter(route, path, files, options);
+                foreach (var row in rows)
+                    writer.Queue(row);
+            }
+            return store.Files.ToDictionary(f => f.Key, f => f.Value.ToArray());
+        }
+
+        Dictionary<string, byte[]> reference;
+        try { reference = Session(DefaultParquetBufferPool.Shared, 1); }
+        catch (Exception e) when (!e.Message.StartsWith("CON1", StringComparison.Ordinal))
+        {
+            Fail($"serial dataset threw {e.GetType().Name}: {e.Message} ({where})");
+            return;
+        }
+        var schema = RowFuzzWide.Schema;
+        for (var p = 0; p < partitions; p++)
+        {
+            var key = $"part{p}/";
+            var want = first.Concat(second).Where(r => PartitionOf(r, partitions) == p).ToList();
+            var parts = reference.Where(f => f.Key.StartsWith(key, StringComparison.Ordinal)).OrderBy(f => f.Key, StringComparer.Ordinal).ToList();
+            if (want.Count == 0)
+            {
+                if (parts.Count != 0) Fail($"partition {p} has {parts.Count} files but no rows ({where})");
+                continue;
+            }
+            var seen = 0;
+            foreach (var (name, bytes) in parts)
+            {
+                _parts++;
+                FullValueOracle.VerifyWritten(bytes);
+                using var reader = RowFuzzWide.CreateRowReader(new MemoryStream(bytes, writable: false));
+                while (reader.MoveNext())
+                {
+                    if (seen >= want.Count) Fail($"partition {p} part '{name}': extra row ({where})");
+                    if (RowFuzzWideOps.Compare(reader.Current, want[seen], (1 << RowFuzzWideOps.ColumnCount) - 1) is { } bad)
+                        Fail($"partition {p} part '{name}' row {seen}: {bad} differs ({where})");
+                    seen++;
+                }
+            }
+            if (seen != want.Count) Fail($"partition {p}: parts hold {seen} rows, {want.Count} queued ({where})");
+
+            // Merge the parts into one file.
+            byte[] merged;
+            try
+            {
+                var destination = new InMemoryFileStore();
+                var target2 = new InMemoryDatasetFile(destination);
+                target2.Open("merged"u8, FileMode.Create);
+                var merger = schema.CreateMerger(new Plank.Reading.MemoryReadSource(parts[0].Value), target2);
+                foreach (var (_, bytes) in parts.Skip(1))
+                    merger.AppendFile(new Plank.Reading.MemoryReadSource(bytes));
+                merger.CloseFile();
+                merged = destination.Files["merged"].ToArray();
+            }
+            catch (Exception e) when (!e.Message.StartsWith("CON1", StringComparison.Ordinal))
+            {
+                Fail($"merging partition {p}'s {parts.Count} parts threw {e.GetType().Name}: {e.Message} ({where})");
+                return;
+            }
+            _merged++;
+            FullValueOracle.VerifyWritten(merged);
+            foreach (var mask in new[] { (1 << RowFuzzWideOps.ColumnCount) - 1, projectionMask & ((1 << RowFuzzWideOps.ColumnCount) - 1) })
+            {
+                using var reader = RowFuzzWide.CreateRowReader(new MemoryStream(merged, writable: false), RowFuzzWideOps.Project(mask));
+                var i = 0;
+                while (reader.MoveNext())
+                {
+                    if (i >= want.Count) Fail($"merged partition {p}: extra row (mask 0x{mask:x}) ({where})");
+                    if (RowFuzzWideOps.Compare(reader.Current, want[i], mask) is { } bad)
+                        Fail($"merged partition {p} row {i}: {bad} differs (mask 0x{mask:x}) ({where})");
+                    i++;
+                }
+                if (i != want.Count) Fail($"merged partition {p}: {i} rows, {want.Count} queued (mask 0x{mask:x}) ({where})");
+            }
+        }
+
+        for (var iteration = 0; iteration < Iterations; iteration++)
+        {
+            using var poison = usePoison ? new LifetimeSurfaceCases.PoisonPool() : null;
+            IParquetBufferPool pool = poison is null ? DefaultParquetBufferPool.Shared : poison;
+            var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var threads = Enumerable.Range(0, writers).Select(index => new Thread(() =>
+            {
+                try
+                {
+                    var parallelism = (uint)new Random(seed ^ (iteration * 37 + index)).Next(1, 17);
+                    var store = Session(pool, parallelism);
+                    if (store.Count != reference.Count || store.Any(f => !reference.TryGetValue(f.Key, out var r) || !r.AsSpan().SequenceEqual(f.Value)))
+                        failures.Enqueue($"lifecycle writer {index} (parallelism {parallelism}) produced files that differ from the serial ones");
+                    Interlocked.Increment(ref _writes);
+                }
+                catch (Exception e) { failures.Enqueue($"lifecycle writer {index} threw {e.GetType().Name}: {e.Message}"); }
+            })).ToList();
+            foreach (var t in threads) t.Start();
+            foreach (var t in threads)
+                if (!t.Join(TimeSpan.FromMinutes(5)))
+                    failures.Enqueue("a lifecycle writer thread did not finish within 5 minutes (deadlock?)");
             if (!failures.IsEmpty)
                 Fail($"iteration {iteration}: {string.Join(" | ", failures.Take(4))} ({where})");
             if (poison is not null && poison.Outstanding != 0)
