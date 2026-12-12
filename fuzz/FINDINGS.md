@@ -197,8 +197,11 @@ offset-index, column-index, num_values, num_rows, file_offset and bloom lie is e
 two findings above come from chunk-extent lies. Observation (not counted as a finding): a data_page_offset pointing into
 another column's chunk makes the column readers decode that chunk's bytes (Arrow does the same; only a cross-chunk
 overlap check could tell); the raw page cursor likewise reads whatever extent the footer declares.
-Still open: the real AVX-512 run of #300
-(`fuzz/tools/avx512-bss-check.sh`; `agents/delta/campaign/avx512.sh` as a job on kuinox-desktop).
+Real AVX-512 run of #300 (kuinox-desktop, `Avx512F.IsSupported` true, 2026-12-12): 3,000 BSA1 inputs through the
+64-bit BYTE_STREAM_SPLIT AVX-512 loop and the 32-bit AVX-512 branch: 140M values checked across the three read APIs,
+34M vs Arrow, 72k tier comparisons (all tiers natively), 3,000 spec ALP files + 1,475 mutants: 0 faults. (The
+`DOTNET_EnableAVX512F=0` reference run still reported AVX-512 enabled on this runtime; the scalar reference comes from the
+mirror tiers.) MET1 scale: 100,000 inputs / 1.86M path checks: only the counted known extent-trust classes.
 
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
 
