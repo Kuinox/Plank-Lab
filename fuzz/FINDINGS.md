@@ -58,6 +58,22 @@ regression). What was removed:
 `PLANK_FUZZ_KNOWN_FINDINGS` now knows only `writer-oom-memory-cap` (a harness artifact, not a library finding).
 Sweep results on b822735 are recorded below as they come in.
 
+### Sweep results on b822735 (agent sweep)
+
+- **REGRESSION (incomplete fix of #293): the generic dictionary-index decoder still accepts an empty bit-packed run.**
+  `fuzz/repros/nested-path-accepts-what-flat-rejects/zero-length-rle-run.reader-input.bin` still reports the twin-path
+  MISMATCH (`NestedColumn-as-flat accepts but Column<T?> rejects (RLE run length must be positive.)`). The mutant's index
+  stream is bit width 0 then header `0x01` (zero literal groups): #293 added `runLength == 0` to the RLE branch of
+  `DecodeDictionaryIndexesIntoBuffer<T>` but its literal branch has no zero / upper bound check on the group count.
+  Details in the repro README. `required-level-bytes` (the other half of #293) now agrees on both paths.
+- **STILL OPEN (not a regression): THE canary.** `DecodeDictionaryIndexesIntoBuffer<T>`'s literal branch still computes
+  `(header >> 1) * 8U` and `literalCount * bitWidth` unchecked on b822735: `repros/dictionary-literal-group-overflow`
+  gives `PLANK-OOB read of 2 byte(s) at offset 8 of a 8-byte span` (ColumnChunkReader.cs:3951) on the checked build
+  (AVX2), `IndexOutOfRangeException` on SSE, and on the normal build the `ArgumentOutOfRangeException` escapes the
+  twin-path oracle and aborts the replay process (CRASH). Same fix site as the item above.
+- Every other committed repro of an earlier finding replays clean through writer/reader/merger on the normal build, and
+  the scale driver's `repro` cases (untruncated statistics, per-row-group retention, TIME(NANOS)) behave as fixed.
+
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
 
 - **Dictionary literal-run group count overflows in `ColumnChunkReader.DecodeDictionaryIndexesIntoBuffer<T>`** (the

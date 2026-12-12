@@ -21,3 +21,15 @@ Plank.Fuzzing.Replay reader fuzz/repros/nested-path-accepts-what-flat-rejects/re
 Plank.Fuzzing.Replay reader fuzz/repros/nested-path-accepts-what-flat-rejects/zero-length-rle-run.reader-input.bin
 # MISMATCH ... Decoded value mismatch (twin read paths) — ... NestedColumn-as-flat[default] accepts but Column<T?>[default] rejects (...)
 ```
+
+## Round 2 (2026-12-12, Plank master b822735): `zero-length-rle-run` still disagrees — #293 is incomplete
+
+#293 added `runLength == 0` to the RLE branch of the generic `DecodeDictionaryIndexesIntoBuffer<T>` and the
+required-flat level check (`required-level-bytes` now agrees on both paths). `zero-length-rle-run` still reports the
+twin-path MISMATCH on b822735 (agent sweep). Decoding the mutant's page 1 by hand (`pq.py`-style walk of the v2 page):
+after the 41 level bytes the index stream is `00 01 02 03 04 ...` — bit width **0**, then header `0x01`, a
+**bit-packed run of zero groups**. The flat batched decoder rejects any zero count (`RLE run length must be positive.`,
+`ColumnChunkReader.EncodedBatching.cs` `count == 0`); the generic whole-page decoder's literal branch computes
+`literalCount = (header >> 1) * 8U` with no `literalGroupCount == 0` check (and no `> uint.MaxValue / 8` bound: the
+canary, still on master), so the empty literal run is consumed silently and decoding goes on. Every other literal
+branch in `ColumnChunkReader` (`int` overload, level decoders, Boolean RLE) rejects a zero group count.
