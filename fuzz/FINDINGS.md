@@ -224,6 +224,24 @@ Values larger than the page (3-9 MB strings, 64 KB page target, Snappy): require
 DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY x V1/V2: Plank read-back exact, pyarrow digests identical (16/16).
 Dictionary at the size limit: no byte budget exists (finding above); a 1.9 GB dictionary page round-trips through Plank and
 pyarrow, 2.25 GB throws OverflowException.
+External readers over Plank's own files (`PLANK_INTEROP_DUMP=<dir>` in FullValueOracle keeps every distinct file Plank
+wrote and reads back; the whole writer corpus gives 943 files: every route, types/logical types, nested, every
+encoding/codec/page version, page index, bloom, #291 truncation, key-value metadata, sorting columns, field ids,
+dataset/merge/append outputs). `fuzz/tools/interop-check.py` (uv: pyarrow 26 with page-CRC verification and every
+metadata accessor + dataset filters, DuckDB 2.0.1 read_parquet + parquet_metadata/parquet_schema, polars; values compared
+with pyarrow on a canonical form, each file in its own process) and `fuzz/tools/interop-parquetnet` (Parquet.Net 6.0.3,
+statistics + untyped deserialization). Classification:
+- Plank defects: only the #291 FLBA truncation (4 files: pyarrow aborts) and invalid-UTF-8 STRING bounds (findings above).
+- Expected: ALP (preview encoding, opt-in per column) unreadable by pyarrow/DuckDB/polars/Parquet.Net (312 files).
+- Reader limitations/bugs (notes): polars panics (Rust unwrap) on the unknown ALP enum and on INTERVAL, has no GEOMETRY
+  variant, rejects the Null logical type and FLBA BYTE_STREAM_SPLIT, and returns wrong values for extreme timestamps
+  (sign flips where pyarrow and Plank agree); DuckDB lacks FLBA BYTE_STREAM_SPLIT and BSON, rejects out-of-range
+  timestamps/dates, and parses GEOMETRY values as WKB; Parquet.Net lacks BYTE_ARRAY DECIMAL, FLOAT16, nested lists/maps
+  (untyped), DELTA_BINARY_PACKED decimals/timestamps, extreme dates; pyarrow cannot convert ns-timestamp statistics to
+  datetime.
+- Observations (caller data, Plank passes it through unvalidated): raw byte[] into DECIMAL columns (an empty array is
+  rejected by Arrow), raw bytes into ENUM columns (invalid UTF-8), arbitrary bytes into GEOMETRY.
+All other values: pyarrow, DuckDB and polars agree with each other and with Plank on every readable column.
 Real AVX-512 run of #300 (kuinox-desktop, `Avx512F.IsSupported` true, 2026-12-12): 3,000 BSA1 inputs through the
 64-bit BYTE_STREAM_SPLIT AVX-512 loop and the 32-bit AVX-512 branch: 140M values checked across the three read APIs,
 34M vs Arrow, 72k tier comparisons (all tiers natively), 3,000 spec ALP files + 1,475 mutants: 0 faults. (The

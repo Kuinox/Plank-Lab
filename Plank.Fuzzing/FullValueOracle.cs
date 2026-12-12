@@ -153,6 +153,14 @@ public static class FullValueOracle
         }
 
         CheckedWrittenFiles++;
+        // PLANK_INTEROP_DUMP=<dir>: keep every distinct file Plank wrote and reads back, for external readers
+        // (fuzz/tools/interop-check.py). Named by content hash, so repeated routes do not multiply files.
+        if (Environment.GetEnvironmentVariable("PLANK_INTEROP_DUMP") is { Length: > 0 } interopDump)
+        {
+            var name = Path.Combine(interopDump, $"w-{XxHash64.HashToUInt64(file):x16}.parquet");
+            if (!File.Exists(name))
+                File.WriteAllBytes(name, file);
+        }
         try
         {
             VerifyWrittenCore(file, plank, traces);
