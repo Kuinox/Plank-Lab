@@ -846,9 +846,8 @@ internal static class HugeChunkCases
             _indexPageRefusals++;
             return;
         }
-        catch (Exception e) when (OversizePageRefusal(e))
+        catch (Exception e) when (IntendedRefusal(e, rowGroups.SelectMany(static g => g.Chunks)))
         {
-            _oversizePageRefusals++;
             return;
         }
         catch (Exception e) when (!e.Message.StartsWith("HCK1", StringComparison.Ordinal))
@@ -1075,6 +1074,10 @@ internal static class HugeChunkCases
                 {
                     throw;
                 }
+                catch (Exception e) when (IntendedRefusal(e, [rowGroups[g].Chunks[col]]))
+                {
+                    continue;
+                }
                 catch (Exception e)
                 {
                     Fail($"cursor rg{g} c{col} threw {e.GetType().Name}: {e.Message} ({where})");
@@ -1095,6 +1098,20 @@ internal static class HugeChunkCases
     // pages of 2147479489..2147483647 bytes (HCK1 zero-filler pages near Int32.MaxValue) are refused that way by design.
     static bool OversizePageRefusal(Exception e)
         => e is NotSupportedException && e.Message.Contains("exceeds the default buffer pool limit", StringComparison.Ordinal);
+
+    // Plank #311: a page whose header + payload exceeds Int32.MaxValue (legal: only compressed_page_size is an i32) is
+    // refused with NotSupportedException; accepted only when the chunk really holds such a page.
+    static bool HugePageRefusal(Exception e, IEnumerable<ExpectedChunk> chunks)
+        => e is NotSupportedException && e.Message.StartsWith("Pages larger than Int32.MaxValue are not supported", StringComparison.Ordinal)
+            && chunks.Any(static k => k.Pages.Any(static p => p.TotalLength > int.MaxValue));
+
+    static bool IntendedRefusal(Exception e, IEnumerable<ExpectedChunk> chunks)
+    {
+        if (!OversizePageRefusal(e) && !HugePageRefusal(e, chunks))
+            return false;
+        Interlocked.Increment(ref _oversizePageRefusals);
+        return true;
+    }
 
     static void CheckValues(ParquetReader reader, List<(ExpectedChunk[] Chunks, long Rows)> rowGroups, int? keepMask, string where)
     {
@@ -1123,9 +1140,8 @@ internal static class HugeChunkCases
                 _indexPageRefusals++;
                 continue;
             }
-            catch (Exception e) when (OversizePageRefusal(e))
+            catch (Exception e) when (IntendedRefusal(e, [chunk]))
             {
-                _oversizePageRefusals++;
                 continue;
             }
             catch (Exception e)
