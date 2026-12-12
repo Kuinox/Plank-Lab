@@ -49,6 +49,12 @@ on them.
   default strategy only drops a dictionary on the distinct ratio, so 450k distinct 5 KB values (each 4x) build a 2.25 GB
   dictionary page and `PlainEncoding.WriteRequiredByteArrayPayloads` throws OverflowException (file left at 4 bytes);
   1.9 GB still works (Plank and pyarrow read it back). Repro: [`repros/dictionary-page-over-int-max/`](repros/dictionary-page-over-int-max/). Medium.
+- **Interop limitation: the decimal API refuses DECIMAL(38,x), Parquet.Net's encoding of .NET decimal** (reverse
+  interop): Parquet.Net 6 writes every `System.Decimal` as FIXED_LEN_BYTE_ARRAY(16) DECIMAL(38,18); Plank's
+  `Column<decimal>` / row API refuse any precision above 29 with NotSupportedException ("System.Decimal supports at most
+  29 digits") even though every stored value came from a System.Decimal; Arrow reads them, and Plank's byte API does.
+  By design, but it makes the decimal column of every Parquet.Net file unreadable through Plank's typed APIs; a per-value
+  range check would accept them. Repro: any file from `fuzz/tools/foreign-parquetnet` (`reader-foreign-seeds/parquetnet-*`). Design/interop, medium.
 - Minor: a page of 2147479489..2147483647 bytes (legal) is refused with the pool's
   `ArgumentOutOfRangeException: Buffer length must be <= 2147479488 (minimumByteLength)` from the read API instead of
   a `NotSupportedException` like other oversize pages (HCK1, zero-filler pages near Int32.MaxValue; repro case B's cursor line).
@@ -257,7 +263,11 @@ of optional groups (two or more definition levels, every foreign struct) were re
 refuses them, so neither the reader target nor the Arrow value capture ever compared them (`ColumnTrace.IsNestedShape`:
 accepted foreign files 182 -> 223, compared columns 4,787 -> 7,357; existing reader corpora unchanged). Structured mutator
 over 208 foreign seeds (6,840 mutants): only the open canary class (hybrid-overflow in the generic dictionary literal
-decoder, incl. its silent and twin-path variants). 219 foreign seeds <= 8 KB in `fuzz/reader-foreign-seeds`.
+decoder, incl. its silent and twin-path variants). 219 foreign seeds <= 8 KB in `fuzz/reader-foreign-seeds`. Parquet.Net 6 writer (`fuzz/tools/foreign-parquetnet`: compression,
+row-group size, dictionary threshold/sample, DateOnly/TimeOnly, INT96 DateTime, UUID, DECIMAL(38,18), lists, maps, structs):
+80 files, all accepted after two more harness fixes (UUID columns were drained as Column<Guid>, which the columnar API refuses
+by design, rejecting every UUID file; a DECIMAL wider than System.Decimal rejected the whole file instead of being read
+physically): 43,312 columns / 148,671 values vs Arrow, 0 mismatches; foreign pyarrow/DuckDB/polars files now 240/240 accepted.
 Real AVX-512 run of #300 (kuinox-desktop, `Avx512F.IsSupported` true, 2026-12-12): 3,000 BSA1 inputs through the
 64-bit BYTE_STREAM_SPLIT AVX-512 loop and the 32-bit AVX-512 branch: 140M values checked across the three read APIs,
 34M vs Arrow, 72k tier comparisons (all tiers natively), 3,000 spec ALP files + 1,475 mutants: 0 faults. (The

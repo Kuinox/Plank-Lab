@@ -2123,8 +2123,16 @@ public static class PlankReaderFuzzTarget
         // entirely — that is why seeding logical-type files changed nothing on
         // its own, and why ParquetDecimalConverter stayed at 0% with decimal
         // files in the corpus. The logical type has to pick the CLR type.
-        if (column.LogicalType is not null && TryDrainLogicalColumn(rowGroup, column))
-            return;
+        try
+        {
+            if (column.LogicalType is not null && TryDrainLogicalColumn(rowGroup, column))
+                return;
+        }
+        catch (NotSupportedException e) when (e.Message.Contains("System.Decimal supports at most", StringComparison.Ordinal))
+        {
+            // DECIMAL wider than System.Decimal (e.g. Parquet.Net's DECIMAL(38,18)): the CLR projection is refused by
+            // design; read the column physically so one such column does not leave the file's other columns unchecked.
+        }
 
         // A non-zero max definition level means the value can be absent, whether
         // because the leaf itself is optional or because an ancestor group is.
@@ -2186,8 +2194,9 @@ public static class PlankReaderFuzzTarget
                 else DrainBuffers(rowGroup.Column<decimal>(column));
                 return true;
             case LogicalType.Uuid:
-                if (optional) DrainBuffers(rowGroup.Column<Guid?>(column));
-                else DrainBuffers(rowGroup.Column<Guid>(column));
+                // The columnar API reads binary-backed columns (UUID included) through Column<byte>; Column<Guid> is
+                // refused by design, which used to reject every UUID file here.
+                DrainBinaryBuffers(rowGroup.Column<byte>(column));
                 return true;
             case LogicalType.Int { BitWidth: 8, IsSigned: false }:
                 if (optional) DrainBuffers(rowGroup.Column<byte?>(column));
