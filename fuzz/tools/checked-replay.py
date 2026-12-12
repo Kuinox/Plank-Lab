@@ -11,7 +11,7 @@ attributed to the input that printed it (PLANK_REPLAY_ECHO=1) and lands in <out>
 <out>/oob/<target>-<tier>-<hash>/ (input.bin, log.txt). PLANK-OOB-WEAK lines (unattributable provenance) go to
 <out>/weak.tsv. Process deaths are handled as in guard-replay.py (<out>/deaths/). FAULT/CRASH/MISMATCH lines go to
 <out>/faults.tsv, the PLANK-CHECKED-STATS counters to <out>/stats.txt, a summary line to <out>/summary.txt.
-Restart-safe: finished batches are recorded in <out>/done.txt. Routes of the known #276 bug are skipped.
+Restart-safe: finished batches are recorded in <out>/done.txt. Routes of the #276 bug (fixed) are replayed; PLANK_GUARD_SKIP_276=1 skips them for old pins.
 Env: CHECKED_FAILFAST=1 runs with PLANK_CHECKED_FAILFAST=1 (first violation kills the process, as under AFL).
 """
 import hashlib, os, shutil, subprocess, sys
@@ -28,7 +28,8 @@ KNOWN_276 = (b"\xffRWG1", b"\xffRWN1", b"\xffRWW1", b"RWG1", b"RWN1", b"RWW1")
 
 
 def known_276(path):
-    if os.environ.get("PLANK_GUARD_KEEP_276") == "1":
+    # Plank #276 is fixed on master b822735: its routes are replayed again unless PLANK_GUARD_SKIP_276=1 (old pins only).
+    if os.environ.get("PLANK_GUARD_SKIP_276") != "1":
         return False
     with open(path, "rb") as f:
         return f.read(5).startswith(KNOWN_276)

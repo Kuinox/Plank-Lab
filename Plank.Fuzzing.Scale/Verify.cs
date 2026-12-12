@@ -496,8 +496,8 @@ public static class Verify
     {
         using var file = new Ps.ParquetFileReader(path);
         var meta = file.FileMetaData;
-        // Known Plank defect (fuzz/repros/page-header-untruncated-statistics): binary min/max are never truncated, so a
-        // page with a value of 8 MB+ gets a page header above Arrow's 16 MB limit. Skip exactly those chunks.
+        // Binary min/max used to be written untruncated (fuzz/repros/page-header-untruncated-statistics), so a page with an
+        // 8 MB+ value got a page header above Arrow's 16 MB limit. Fixed by Plank #291: such a header is a finding again.
         using var plankPhysical = new Plank.Reading.Physical.ParquetFileReader();
         using var plankStream = File.OpenRead(path);
         plankPhysical.Reset(plankStream);
@@ -533,7 +533,7 @@ public static class Verify
                 if (HugeHeader(g, c))
                 {
                     ArrowSkippedHugeHeader++;
-                    continue;
+                    Fail($"{where}: a page header is above 16 MB (binary statistics not truncated: regression of Plank #291)");
                 }
                 using var column = group.Column(c);
                 long read = spec.Kind switch

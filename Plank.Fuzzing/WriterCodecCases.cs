@@ -239,14 +239,8 @@ internal static partial class WriterCodecCases
             {
                 PlankCompression.Compress(kind, level, context, ref source, ref destination);
             }
-            catch (InvalidOperationException error) when (kind == CompressionKind.Lz4 && data.Length == 0
-                && error.Message == "LZ4 compression failed.")
-            {
-                // Observation (see FINDINGS): the LZ4 compressor rejects an EMPTY buffer while every other codec
-                // emits a valid empty stream. Whether a real write can reach it is checked by the page path.
-                RouteEvidence.Hit("codec.direct.Lz4.empty-input-rejected");
-                return;
-            }
+            // LZ4 used to reject an EMPTY buffer ("LZ4 compression failed."); Plank #288/#305 emit a valid empty block, so
+            // that is a fault again.
             catch (InvalidOperationException error)
             {
                 throw new InvalidOperationException($"{what}: compressor failed: {error.Message}", error);

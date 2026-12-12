@@ -5,10 +5,9 @@ public static partial class PlankRowApiFuzzTarget
     static ReadOnlySpan<byte> UnsetValueProbeMagic => "RUS1"u8;
 
     /// <summary>
-    /// Repro for the reuse contract gap: a value-type column that a later row never assigns reads back the value
-    /// an earlier row group left in the reused slot, instead of the CLR default. Reference-typed columns and nested
-    /// collections are cleared on reuse; scalar buffers are not. Not listed in the dictionary: it fails by design
-    /// until the library either clears or documents that behaviour (fuzz/FINDINGS.md).
+    /// Regression probe for the reuse contract: a value-type column that a later row never assigns must read back the
+    /// CLR default, not the value an earlier row group left in the reused slot. Fixed by Plank #282 (and the zeroing
+    /// deferred to the producer by #306): a stale value is a fault (a regression).
     /// </summary>
     static void RunUnsetValueProbe(ref Cursor c)
     {

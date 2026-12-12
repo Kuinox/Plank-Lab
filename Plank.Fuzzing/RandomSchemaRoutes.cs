@@ -47,9 +47,10 @@ public static partial class PlankRowApiFuzzTarget
         var append = new ParquetAppendOptions
         {
             PreserveExistingMetadata = c.NextBool(),
-            // Appending to the latest row group is unsupported for repeated columns and fails for converter columns
-            // (fuzz/repros/dataset-append-latest-converter); only flat converter-free schemas draw it.
-            AppendToLatestRowGroup = c.NextBool() && kase.AppendLatestSafe,
+            // Appending to the latest row group is unsupported for repeated columns. Converter columns used to fail
+            // (fuzz/repros/dataset-append-latest-converter), fixed by Plank #285: every flat schema draws it now
+            // (AppendLatestSafe, generated before the fix, still excludes converters, so it is not used here).
+            AppendToLatestRowGroup = c.NextBool() && kase.Schema.LeafColumns.All(static l => l.MaxRepetitionLevel == 0),
             WriterOptions = s.WriterOptions()
         };
         var failAt = c.NextInt(0, 3) == 0 ? c.NextInt(1, 40) : 0;

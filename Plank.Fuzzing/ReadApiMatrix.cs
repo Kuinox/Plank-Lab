@@ -203,30 +203,24 @@ public static class ReadApiMatrix
     }
 
     public static long KnownUnsignedWraps;
-    static readonly bool StrictNarrowing = Environment.GetEnvironmentVariable("PLANK_FUZZ_STRICT_NARROWING") == "1";
 
     /// <summary>
-    /// Known library finding (fuzz/FINDINGS.md, "narrow unsigned reads wrap"): Column/NestedColumn/row
-    /// reads as byte/ushort/uint/ulong return the physical value truncated to the type's width
-    /// (unchecked cast) for any INT32/INT64 column. Excluded only when the returned value is exactly
-    /// that wrap and the column's annotation does not promise the range (or its data breaks the
-    /// annotation's range); PLANK_FUZZ_STRICT_NARROWING=1 reports it again.
+    /// Since Plank #281 (master b822735) byte/ushort/uint/ulong reads of a column that is not annotated as an unsigned
+    /// 'Int' no wider than the type are refused, so a wrapped value from such a column is Wrong again (the old
+    /// "narrow unsigned reads wrap" exclusion and PLANK_FUZZ_STRICT_NARROWING are gone). Still tolerated: a column whose
+    /// unsigned annotation promises the range but whose data breaks it (invalid input, where the unchecked cast's wrap
+    /// is defensible).
     /// </summary>
     static bool IsKnownUnsignedWrap(object value, BigInteger actual, BigInteger physical, LeafColumn leaf)
     {
-        if (StrictNarrowing)
-            return false;
         var bits = value switch { byte => 8, ushort => 16, uint => 32, ulong => 64, _ => 0 };
         if (bits == 0)
             return false;
         var wrapped = physical & ((BigInteger.One << bits) - 1);
         if (wrapped != actual)
             return false;
-        // An unsigned annotation no wider than the type promises in-range values; out-of-range
-        // data in such a column is invalid input, where wrapping is defensible.
-        if (leaf.LogicalType is LogicalType.Int { IsSigned: false } u && u.BitWidth <= bits)
-            return physical < 0 || physical >= BigInteger.One << u.BitWidth;
-        return true;
+        return leaf.LogicalType is LogicalType.Int { IsSigned: false } u && u.BitWidth <= bits
+            && (physical < 0 || physical >= BigInteger.One << u.BitWidth);
     }
 
     static (Verdict, string) FromOracle<T>(LogicalOracle.Expected<T> expected, T actual, Func<T, T, bool> same)

@@ -1184,9 +1184,9 @@ internal static class PlankExecutionFuzzTarget
 
         if (invalidWorkers)
         {
-            // A negative WorkerCount with the default RowApiMaxParallelism overflows in the checked
-            // uint conversion before validation runs (OverflowException instead of ArgumentOutOfRange): see FINDINGS.
-            if (writeError is not (ArgumentOutOfRangeException or OverflowException))
+            // A negative WorkerCount used to overflow in a checked uint conversion (OverflowException); since Plank #287
+            // it is ArgumentOutOfRangeException, and anything else is a fault again.
+            if (writeError is not ArgumentOutOfRangeException)
                 throw new ExecutionFuzzException(
                     $"WorkerCount <= 0 was not rejected with ArgumentOutOfRangeException ({Describe(writeError)}).", writeError);
             Interlocked.Increment(ref Outcomes[6]);

@@ -34,11 +34,12 @@ TIERS = {
 }
 BATCH = 400
 # Known library bug Plank #276 (row-group row writer overruns its slots): these routes die with SIGSEGV even without
-# guard mode, see fuzz/notes/master-fault-triage-2026-11-27.md. Skipped until #276 lands (PLANK_GUARD_KEEP_276=1 keeps them).
+# guard mode, see fuzz/notes/master-fault-triage-2026-11-27.md. Fixed on master b822735: replayed by default since 2026-12-12.
 KNOWN_276 = (b"\xffRWG1", b"\xffRWN1", b"\xffRWW1", b"RWG1", b"RWN1", b"RWW1")
 
 def known_276(path):
-    if os.environ.get("PLANK_GUARD_KEEP_276") == "1":
+    # Plank #276 is fixed on master b822735: its routes are replayed again unless PLANK_GUARD_SKIP_276=1 (old pins only).
+    if os.environ.get("PLANK_GUARD_SKIP_276") != "1":
         return False
     with open(path, "rb") as f:
         return f.read(5).startswith(KNOWN_276)

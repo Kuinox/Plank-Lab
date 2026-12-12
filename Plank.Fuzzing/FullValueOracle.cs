@@ -600,13 +600,9 @@ public static class FullValueOracle
                 a = null;
             }
             var p = Describe(leaf.LogicalType);
-            // Known library deviation (fuzz/FINDINGS.md): Plank reads an element carrying only
-            // precision/scale, with neither converted_type nor logicalType, as DECIMAL; the
-            // specification (and Arrow) leave it unannotated.
-            var unannotatedPrecision = raw is not null && a == "None" && p?.StartsWith("Decimal(", StringComparison.Ordinal) == true
-                && RawFooter.Leaves(raw) is var rawLeaves && c < rawLeaves.Count
-                && !RawFooter.Has(rawLeaves[c], 6) && !RawFooter.Has(rawLeaves[c], 10) && RawFooter.Has(rawLeaves[c], 8);
-            if (a is not null && p is not null && a != p && !unannotatedPrecision)
+            // Plank used to read an element carrying only precision/scale (no converted_type, no logicalType) as DECIMAL
+            // (fuzz/repros/decimal-precision-without-annotation); fixed by Plank #299, so that is a mismatch again.
+            if (a is not null && p is not null && a != p)
                 throw Mismatch("metadata: logical type differs", $"column {c} '{leaf.Path}' ({leaf.PhysicalType}): Plank={p}, Arrow={a}");
         }
 

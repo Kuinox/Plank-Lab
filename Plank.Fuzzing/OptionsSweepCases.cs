@@ -34,13 +34,17 @@ internal static class OptionsSweepCases
     internal const byte Marker = 0xC2;
     internal static ReadOnlySpan<byte> Magic => "OPT1"u8;
 
-    static long _knownPendingOom, _runs, _rejected, _accepted, _spans, _merges, _datasets;
+    // DefaultParquetBufferPool.MaximumRentByteLength (internal): int.MaxValue - 64 * 64 - 63. Since Plank #279 Validate rejects
+    // BufferChunkSizeBytes and TargetDataPageSizeBytes above it (int.MaxValue used to overflow the pool: rowapi-page-size-int-max).
+    const uint MaximumRentByteLength = int.MaxValue - 64 * 64 - 63;
+
+    static long _runs, _rejected, _accepted, _spans, _merges, _datasets;
 
     static OptionsSweepCases()
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"OPT1 knownPendingCapacityOom={_knownPendingOom} runs={_runs} optionSetsRejected={_rejected} optionSetsAccepted={_accepted} serializeSlices={_spans} merges={_merges} datasets={_datasets}");
+                $"OPT1 runs={_runs} optionSetsRejected={_rejected} optionSetsAccepted={_accepted} serializeSlices={_spans} merges={_merges} datasets={_datasets}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -150,12 +154,12 @@ internal static class OptionsSweepCases
         {
             switch (c.Int(0, 18))
             {
-                case 0: { var v = c.Pick(0u, 1u, 2u, 63u, 64u, 4096u, 65536u); Set(objectOptions, nameof(ParquetWriterOptions.BufferChunkSizeBytes), v); if (v == 0) invalid.Add("BufferChunkSizeBytes=0"); else invalid.Remove("BufferChunkSizeBytes=0"); break; }
-                case 1: { var v = c.Pick(0u, 1u, 16u, 320u * 1024); Set(objectOptions, nameof(ParquetWriterOptions.InitialPageBufferBytes), v); if (v == 0) invalid.Add("InitialPageBufferBytes=0"); else invalid.Remove("InitialPageBufferBytes=0"); break; }
-                case 2: { var v = c.Pick(0u, 1u, 16u, 4096u, 1u << 20); Set(objectOptions, nameof(ParquetWriterOptions.InitialColumnBufferBytes), v); if (v == 0) invalid.Add("InitialColumnBufferBytes=0"); else invalid.Remove("InitialColumnBufferBytes=0"); break; }
+                case 0: { var v = c.Pick(0u, 1u, 2u, 63u, 64u, 4096u, 65536u, MaximumRentByteLength + 1, (uint)int.MaxValue, uint.MaxValue); Set(objectOptions, nameof(ParquetWriterOptions.BufferChunkSizeBytes), v); if (v == 0 || v > MaximumRentByteLength) invalid.Add("BufferChunkSizeBytes"); else invalid.Remove("BufferChunkSizeBytes"); break; }
+                case 1: { var v = c.Pick(0u, 1u, 16u, 320u * 1024, (uint)int.MaxValue + 1, uint.MaxValue); Set(objectOptions, nameof(ParquetWriterOptions.InitialPageBufferBytes), v); if (v == 0 || v > int.MaxValue) invalid.Add("InitialPageBufferBytes"); else invalid.Remove("InitialPageBufferBytes"); break; }
+                case 2: { var v = c.Pick(0u, 1u, 16u, 4096u, 1u << 20, (uint)int.MaxValue + 1, uint.MaxValue); Set(objectOptions, nameof(ParquetWriterOptions.InitialColumnBufferBytes), v); if (v == 0 || v > int.MaxValue) invalid.Add("InitialColumnBufferBytes"); else invalid.Remove("InitialColumnBufferBytes"); break; }
                 case 3: { var v = c.Pick(0u, 1u, 2u, 100u); Set(objectOptions, nameof(ParquetWriterOptions.InitialPageCapacity), v); judged.Add("InitialPageCapacity=" + v); break; }
                 case 4: { var v = c.Pick(int.MinValue, -1, 0, 1, 2, 1024); Set(objectOptions, nameof(ParquetWriterOptions.RowApiInitialRowCapacity), v); if (v <= 0) invalid.Add("RowApiInitialRowCapacity<=0"); else invalid.Remove("RowApiInitialRowCapacity<=0"); break; }
-                case 5: { var v = c.Pick(0u, 1u, 2u, 63u, 100u, 4096u, 1u << 20, (uint)int.MaxValue + 1, uint.MaxValue); Set(objectOptions, nameof(ParquetWriterOptions.TargetDataPageSizeBytes), v); if (v == 0 || v > int.MaxValue) invalid.Add("TargetDataPageSizeBytes"); else invalid.Remove("TargetDataPageSizeBytes"); break; }
+                case 5: { var v = c.Pick(0u, 1u, 2u, 63u, 100u, 4096u, 1u << 20, MaximumRentByteLength + 1, (uint)int.MaxValue, (uint)int.MaxValue + 1, uint.MaxValue); Set(objectOptions, nameof(ParquetWriterOptions.TargetDataPageSizeBytes), v); if (v == 0 || v > MaximumRentByteLength) invalid.Add("TargetDataPageSizeBytes"); else invalid.Remove("TargetDataPageSizeBytes"); break; }
                 case 6: { var v = c.Pick(0UL, 1UL, 2UL, 1UL << 20, ulong.MaxValue); Set(objectOptions, nameof(ParquetWriterOptions.TargetRowGroupSizeBytes), v); if (v == 0) invalid.Add("TargetRowGroupSizeBytes=0"); else invalid.Remove("TargetRowGroupSizeBytes=0"); break; }
                 case 7: { var v = c.Pick(0UL, 1UL, 2UL, 1UL << 20, ulong.MaxValue); Set(objectOptions, nameof(ParquetWriterOptions.TargetFileSizeBytes), v); if (v == 0) invalid.Add("TargetFileSizeBytes=0"); else invalid.Remove("TargetFileSizeBytes=0"); break; }
                 case 8: { var v = c.Pick(0, 1, 2, 99, -1); var e = (ParquetFileVersion)v; Set(objectOptions, nameof(ParquetWriterOptions.FileVersion), e); if (!Enum.IsDefined(e)) invalid.Add("FileVersion"); else invalid.Remove("FileVersion"); break; }
@@ -660,18 +664,12 @@ internal static class OptionsSweepCases
         }
         catch (Exception e) { error = e; }
 
-        if (error is OutOfMemoryException && pending > 1u << 20 && pending <= int.MaxValue)
-        {
-            // Library defect (fuzz/FINDINGS.md "PendingRowCapacity = int.MaxValue"): accepted by Validate, then the pending buffer
-            // allocation fails with OutOfMemoryException instead of a defined refusal. Counted, not faulted.
-            _knownPendingOom++;
-            return;
-        }
-
-        if (pending > int.MaxValue)
+        // PendingRowCapacity = int.MaxValue used to pass Validate and then OOM (fuzz/FINDINGS.md); since Plank #279 Validate
+        // rejects anything above Array.MaxLength, so int.MaxValue must be refused up front and an OOM is a fault again.
+        if (pending > (uint)Array.MaxLength)
         {
             if (error is not ArgumentOutOfRangeException)
-                Fail($"{what}: PendingRowCapacity over int.MaxValue gave {error?.GetType().Name ?? "success"}, expected ArgumentOutOfRangeException.");
+                Fail($"{what}: PendingRowCapacity over Array.MaxLength gave {error?.GetType().Name ?? "success"}, expected ArgumentOutOfRangeException.");
             return;
         }
 

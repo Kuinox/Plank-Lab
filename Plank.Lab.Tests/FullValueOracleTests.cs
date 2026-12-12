@@ -68,10 +68,13 @@ internal sealed class FullValueOracleTests
         FullValueOracle.VerifyWritten(Write(ParquetPhysicalType.Float, values, bloom: true));
     }
 
-    [Test, Explicit]
-    public void Repro_NarrowUnsignedReadsWrapSilently()
+    // Used to dump the silent wraps (fuzz/repros/narrow-unsigned-reads-wrap). Since Plank #281 an unsigned read of a column
+    // that is not annotated as a narrower unsigned Int is refused with InvalidOperationException; a narrower signed read
+    // must refuse or be exact (the values do not fit in sbyte).
+    [Test]
+    public void NarrowUnsignedReadsOfUnannotatedColumnsAreRefused()
     {
-        var log = new System.Text.StringBuilder();
+        var problems = new System.Text.StringBuilder();
         foreach (var optional in new[] { false, true })
         {
             var file = optional
@@ -81,23 +84,32 @@ internal sealed class FullValueOracleTests
             reader.Reset(new Plank.Reading.MemoryReadSource(file));
             var g = reader.RowGroups[0];
             var leaf = reader.Schema.LeafColumns[0];
-            log.AppendLine($"optional={optional}");
-            log.AppendLine("  byte   " + Try(() => Collect(g.Column<byte>(leaf))));
-            log.AppendLine("  byte?  " + Try(() => Collect(g.Column<byte?>(leaf))));
-            log.AppendLine("  sbyte? " + Try(() => Collect(g.Column<sbyte?>(leaf))));
-            log.AppendLine("  ushort?" + Try(() => Collect(g.Column<ushort?>(leaf))));
-            log.AppendLine("  uint?  " + Try(() => Collect(g.Column<uint?>(leaf))));
-            log.AppendLine("  ushort " + Try(() => Collect(g.Column<ushort>(leaf))));
-            log.AppendLine("  uint   " + Try(() => Collect(g.Column<uint>(leaf))));
+            void Refused(string what, string result)
+            {
+                if (!result.StartsWith("InvalidOperationException:", StringComparison.Ordinal))
+                    problems.AppendLine($"optional={optional} {what}: {result}");
+            }
+            Refused("byte", Try(() => Collect(g.Column<byte>(leaf))));
+            Refused("byte?", Try(() => Collect(g.Column<byte?>(leaf))));
+            Refused("ushort?", Try(() => Collect(g.Column<ushort?>(leaf))));
+            Refused("uint?", Try(() => Collect(g.Column<uint?>(leaf))));
+            Refused("ushort", Try(() => Collect(g.Column<ushort>(leaf))));
+            Refused("uint", Try(() => Collect(g.Column<uint>(leaf))));
+            var signed = Try(() => Collect(g.Column<sbyte?>(leaf)));
+            if (!signed.Contains("Exception:", StringComparison.Ordinal))
+                problems.AppendLine($"optional={optional} sbyte?: {signed} (values outside sbyte read without a refusal)");
         }
         var file64 = Write(ParquetPhysicalType.Int64, new long?[] { -1, 5 }, optional: true);
         using (var reader = new Plank.Reading.Logical.ParquetReader())
         {
             reader.Reset(new Plank.Reading.MemoryReadSource(file64));
             var g = reader.RowGroups[0];
-            log.AppendLine("int64 opt ulong? " + Try(() => Collect(g.Column<ulong?>(reader.Schema.LeafColumns[0]))));
+            var r = Try(() => Collect(g.Column<ulong?>(reader.Schema.LeafColumns[0])));
+            if (!r.StartsWith("InvalidOperationException:", StringComparison.Ordinal))
+                problems.AppendLine("int64 opt ulong?: " + r);
         }
-        throw new InvalidOperationException(log.ToString());
+        if (problems.Length > 0)
+            throw new InvalidOperationException(problems.ToString());
 
         static List<string> Collect<T>(Plank.Reading.Logical.RowGroupColumn<T> column)
         {
@@ -115,16 +127,16 @@ internal sealed class FullValueOracleTests
         }
     }
 
-    // Repros of open library findings (fuzz/FINDINGS.md). Explicit: they fail until Plank is fixed.
-    [Test, Explicit]
+    // Repros of library findings fixed on Plank master b822735 (#289, #290): regression tests now, no longer Explicit.
+    [Test]
     public void Repro_UIntInUnannotatedInt32_StatisticsFollowTheColumnOrder()
         => FullValueOracle.VerifyWritten(Write(ParquetPhysicalType.Int32, new uint[] { 0, 1, 65536, uint.MaxValue }));
 
-    [Test, Explicit]
+    [Test]
     public void Repro_ULongInUnannotatedInt64_StatisticsFollowTheColumnOrder()
         => FullValueOracle.VerifyWritten(Write(ParquetPhysicalType.Int64, new ulong[] { 0, 1, ulong.MaxValue }));
 
-    [Test, Explicit]
+    [Test]
     public void Repro_Int96_DistinctCountIsNotZero()
         => FullValueOracle.VerifyWritten(Write(ParquetPhysicalType.Int96,
             new[] { new byte[12], Enumerable.Repeat((byte)1, 12).ToArray(), Enumerable.Repeat((byte)2, 12).ToArray() }));

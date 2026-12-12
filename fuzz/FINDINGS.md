@@ -27,6 +27,37 @@ on them.
   `ArgumentOutOfRangeException: Buffer length must be <= 2147479488 (minimumByteLength)` from the read API instead of
   a `NotSupportedException` like other oversize pages (HCK1, zero-filler pages near Int32.MaxValue; repro case B's cursor line).
 
+## Round 2 (2026-12-12): Plank master b822735, every earlier finding fixed — exclusions removed
+
+Plank-Lab now pins `library/Plank` at Plank master `b822735`. Every library finding below that was "open" is merged on
+master, so the harness no longer excludes or tolerates any of them: a reappearance is reported as a fault (a
+regression). What was removed:
+
+| Finding | Fixed by | Exclusion / tolerance removed |
+|---|---|---|
+| Row-group row writer overrun | #276 | `KnownFindings` id `276`, `fuzz/coverage-skip.txt` entries, scale `RowGroupRowWriter` now draws groups above `RowApiInitialRowCapacity` |
+| INT96 read-ahead decoded as INT64 | #278 | scale `evolve-int96`: read-ahead no longer forced to 0 (`SCALE_STRICT`) |
+| `TargetDataPageSizeBytes = int.MaxValue` overflows the pool; `PendingRowCapacity = int.MaxValue` OOMs | #279 | `KnownFindings` ids `page-size-int-max`, `pending-row-capacity-oom`; OPT1 no longer counts the OOM, expects `ArgumentOutOfRangeException` above `Array.MaxLength` and above the pool's maximum rent (new boundary picks) |
+| `default(...)` handle structs throw `NullReferenceException` | #280 | `KnownFindings` `default-struct-nre`; SRF1 `PLANK_FUZZ_STRICT_DEFAULT_STRUCTS` (an NRE is always a fault) |
+| Narrow unsigned reads wrap | #281 | `ReadApiMatrix` wrap exclusion and `PLANK_FUZZ_STRICT_NARROWING` (only out-of-range data under an unsigned annotation is still tolerated: invalid input) |
+| Unassigned scalar column keeps the previous row group's value | #282 (+#306) | `KnownFindings` `stale-scalar-slot-reuse`; `RUS1` is a regression probe |
+| Missing required `Guid` column throws | #283 | scale `evolve-int96` now reads `row.Key` and expects `Guid.Empty` |
+| Append to latest row group fails on converter columns | #285 | `KnownFindings` `dataset-append-latest-converter`; wide row routes and random-schema dataset routes draw `AppendToLatestRowGroup` again (`PLANK_FUZZ_APPEND_LATEST_CONVERTER` gone) |
+| `ParquetColumnChunkInfo` equality throws | #286 | `KnownFindings` `chunk-info-equality`; SRF1/PHY1 `PLANK_FUZZ_STRICT_INLINEARRAY_EQUALITY` |
+| `WorkerCount < 0` → `OverflowException` | #287 | `KnownFindings` `negative-workercount`; EXE no longer accepts `OverflowException` |
+| LZ4 rejects an empty buffer | #288, #305 | WCD1 no longer accepts `LZ4 compression failed.` for empty input |
+| uint/ulong statistics in unsigned order | #289 | `KnownFindings` `uint-ulong-signed-stats` |
+| `distinct_count = 0` for unordered columns | #290 | `KnownFindings` `distinct-count-zero-unordered` |
+| Binary min/max never truncated | #291 | scale `Verify.Arrow` no longer skips chunks with a > 16 MB page header: such a header is a finding |
+| Chunks above 2 GB written but refused | #292 | scale big variant 2 now requires the read-back to succeed |
+| `ScanPageLocations` overflow | #296 | `KnownFindings` `page-metadata-scan-overflow` |
+| TIME(NANOS) -1..-99 read as 00:00 | #298 | scale `Types.Time` tolerance (`SCALE_STRICT`) |
+| precision/scale without annotation read as DECIMAL | #299 | `FullValueOracle` logical-type comparison exception; `KnownFindings` `decimal-without-annotation` |
+| per-row-group `SerializedColumn`s retained | #304 | scale `WriteGroups` per-group column budget no longer multiplied by the group count |
+
+`PLANK_FUZZ_KNOWN_FINDINGS` now knows only `writer-oom-memory-cap` (a harness artifact, not a library finding).
+Sweep results on b822735 are recorded below as they come in.
+
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
 
 - **Dictionary literal-run group count overflows in `ColumnChunkReader.DecodeDictionaryIndexesIntoBuffer<T>`** (the
@@ -83,7 +114,7 @@ All found by the reader/writer fuzz targets or their oracles, all fixed.
 | Optional FIXED_LEN_BYTE_ARRAY values written from `ReadOnlyMemory<byte>?` get length prefixes: Plank can't read the file back, PyArrow reads shifted values | [#217](https://github.com/Kuinox/Plank/pull/217) | [`repros/optional-fixed-memory-plain/`](repros/optional-fixed-memory-plain/) |
 | Appending to the latest row group fails for a valid DECIMAL column | [#218](https://github.com/Kuinox/Plank/pull/218) | Not committed |
 | Snappy blocks whose literal overruns the declared length are accepted (bug in Snappier 1.3.1) | [#220](https://github.com/Kuinox/Plank/pull/220) | `SnappyCorruptionTests` in Plank |
-| Row-group row writer (`CreateRowWriter(RowGroupWriter)`) writes past its column buffers when `GetRow()` is called more than `RowApiInitialRowCapacity` times (heap corruption, then `No more row slots are available.`). Missed for weeks because the `RWG1` direct route always set the capacity to the row count; found once they were drawn independently (2026-11-27) | [#276](https://github.com/Kuinox/Plank/pull/276) (open) | [`corpus/rowapi-direct-rowgroup.bin`](corpus/rowapi-direct-rowgroup.bin) |
+| Row-group row writer (`CreateRowWriter(RowGroupWriter)`) writes past its column buffers when `GetRow()` is called more than `RowApiInitialRowCapacity` times (heap corruption, then `No more row slots are available.`). Missed for weeks because the `RWG1` direct route always set the capacity to the row count; found once they were drawn independently (2026-11-27) | [#276](https://github.com/Kuinox/Plank/pull/276) | [`corpus/rowapi-direct-rowgroup.bin`](corpus/rowapi-direct-rowgroup.bin) |
 
 An earlier campaign (Nov 2–5) found a series of page-header and metadata
 validation gaps: wrong Thrift wire types, missing required fields, quadratic

@@ -13,20 +13,13 @@ namespace Plank.Fuzzing.Harness;
 // traces) and is deliberately narrow: a different message or call site stays a crash.
 internal static class KnownFindings
 {
+    // Every library finding that used to be listed here (#276, distinct-count-zero-unordered, uint-ulong-signed-stats,
+    // chunk-info-equality, decimal-without-annotation, page-size-int-max, dataset-append-latest-converter,
+    // stale-scalar-slot-reuse, negative-workercount, pending-row-capacity-oom, default-struct-nre,
+    // page-metadata-scan-overflow) is fixed on Plank master b822735 (#276, #279-#299): their signatures were removed
+    // on 2026-12-12 so that a reappearance is reported as a crash (a regression), even under "all".
     internal static readonly string[] AllIds =
     [
-        "276",                                  // row-group row writer does not grow its slot
-        "distinct-count-zero-unordered",        // INT96/INTERVAL/GEOMETRY/GEOGRAPHY write distinct_count = 0
-        "uint-ulong-signed-stats",              // uint/ulong in an unannotated signed INT32/INT64: unsigned-order min/max
-        "chunk-info-equality",                  // ParquetColumnChunkInfo.Equals throws NotSupportedException
-        "decimal-without-annotation",           // precision/scale without annotation read as DECIMAL
-        "page-size-int-max",                    // TargetDataPageSizeBytes = int.MaxValue overflows the pool
-        "dataset-append-latest-converter",      // AppendToLatestRowGroup on a converter column
-        "stale-scalar-slot-reuse",              // unassigned scalar column keeps the previous row group's value
-        "negative-workercount",                 // WorkerCount < 0 -> OverflowException instead of ArgumentOutOfRange
-        "pending-row-capacity-oom",             // DatasetWriterOptions.PendingRowCapacity = int.MaxValue passes Validate, then OOMs on the first row
-        "default-struct-nre",                   // default(NestedRowGroupColumn<T>) enumerator throws NullReferenceException
-        "page-metadata-scan-overflow",          // PageMetadataReader.ScanPageLocations overflows on compressed_page_size = int.MaxValue
         "writer-oom-memory-cap",                // not a library finding: the writer target's drawn buffer options need a few GB;
                                                 // under a container memory cap (heap limit = 75%) a long-lived worker OOMs. Writer only:
                                                 // an OOM while reading an untrusted file would be a real finding.
@@ -72,7 +65,6 @@ internal static class KnownFindings
 
     static bool Matches(string id, Exception e, string t, string? targetName)
     {
-        bool Has(string s) => t.Contains(s, StringComparison.Ordinal);
         bool Chain<T>() where T : Exception
         {
             for (Exception? x = e; x is not null; x = x.InnerException)
@@ -82,42 +74,8 @@ internal static class KnownFindings
 
         switch (id)
         {
-            case "276":
-                return Has("No more row slots are available")
-                    || (Chain<ArgumentOutOfRangeException>() && Has("Row index is outside the buffer slot") && Has("RowApiNestedLeafBuffer"));
-            case "distinct-count-zero-unordered":
-                return Has("written: statistics distinct_count differs from the values") && Has("distinct_count=0,")
-                    && (Has("(Int96,") || Has(", Interval,")
-                        // GEOMETRY/GEOGRAPHY columns are described as "none" by the oracle. Only the two routes that
-                        // build them are accepted, so a plain unannotated BYTE_ARRAY with distinct_count = 0 stays a crash.
-                        || Has("'logical-metadata' (ByteArray, none,") || Has("'key' (ByteArray, none,"));
-            case "uint-ulong-signed-stats":
-                return (Has("annotatedUnsigned=False clr=unsigned") && Has("statistics"))
-                    // converters whose physical CLR type is uint/ulong on an unannotated column (WTM1 converter-unsigned-physical)
-                    || (Has("converter-unsigned-physical") && Has("annotated=False") && Has("statistics: chunk m"))
-                    || (Has("chunk statistics m") && Has("differs from the values") && (Has("(Int32, None") || Has("(Int64, None"))
-                        && (Has("-uint'") || Has("-ulong'") || Has("uint-") || Has("ulong-")));
-            case "chunk-info-equality":
-                return Chain<NotSupportedException>() && Has("ParquetColumnChunkInfo") && Has("Equals");
-            case "decimal-without-annotation":
-                return Has("Decimal(") && Has("logical type") && Has("annotation");
-            case "page-size-int-max":
-                return Chain<OverflowException>() && Has("DefaultParquetBufferPool.Rent") && Has("EnsureCurrentSegment");
-            case "dataset-append-latest-converter":
-                return Chain<InvalidOperationException>() && Has("uses a converter for") && Has("cannot be read as");
-            case "stale-scalar-slot-reuse":
-                return Has("RowApiRoundTripException") && Has("'unset ") && Has(" read ") && Has(", expected ");
-            case "pending-row-capacity-oom":
-                return Chain<OutOfMemoryException>() && Has("Array dimensions exceeded supported range")
-                    && (Has("PendingRow") || Has("DatasetWriter") || Has("Dataset"));
-            case "default-struct-nre":
-                return Chain<NullReferenceException>() && Has("NestedRowGroupColumn");
-            case "page-metadata-scan-overflow":
-                return Chain<OverflowException>() && Has("ScanPageLocations");
             case "writer-oom-memory-cap":
                 return targetName == "writer" && Chain<OutOfMemoryException>();
-            case "negative-workercount":
-                return Chain<OverflowException>() && Has("get_RowApiMaxParallelism");
             default:
                 return false;
         }

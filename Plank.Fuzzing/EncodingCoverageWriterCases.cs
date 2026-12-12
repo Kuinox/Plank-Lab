@@ -506,9 +506,15 @@ internal static class EncodingCoverageWriterCases
 
         using var reader = schema.CreateReader(FullValueOracle.Source(stream.ToArray()));
         AssertReadBack(reader, 0, ints);
-        AssertReadBack(reader, 1, bytes);
-        AssertReadBack(reader, 2, ushorts);
-        AssertReadBack(reader, 3, uints);
+        // The byte/ushort/uint columns are unannotated INT32 (the write side covers the generic encoder dispatch and the
+        // signed statistics order of #289). Since Plank #281 reading them back as byte/ushort/uint is refused (no
+        // unsigned annotation), so they are read as the physical int and compared with the written bits.
+        AssertReadBack(reader, 1, bytes.Select(static v => (int)v).ToArray());
+        AssertReadBack(reader, 2, ushorts.Select(static v => (int)v).ToArray());
+        AssertReadBack(reader, 3, uints.Select(static v => unchecked((int)v)).ToArray());
+        ExpectUnsignedReadRefused<byte>(reader, 1);
+        ExpectUnsignedReadRefused<ushort>(reader, 2);
+        ExpectUnsignedReadRefused<uint>(reader, 3);
         AssertReadBack(reader, 4, decimals);
 
         void Write<T>(int index, T[] values) where T : notnull
@@ -2004,6 +2010,17 @@ internal static class EncodingCoverageWriterCases
             {
                 throw new InvalidOperationException($"Binary encoding case changed null value {index}.");
             }
+    }
+
+    static void ExpectUnsignedReadRefused<T>(Plank.Reading.Logical.ParquetReader reader, int columnIndex)
+    {
+        try
+        {
+            foreach (var _ in reader.RowGroups[0].Column<T>(columnIndex)) { }
+        }
+        catch (InvalidOperationException) { return; }
+        throw new InvalidOperationException(
+            $"Column {columnIndex} (unannotated INT32) was read as {typeof(T).Name} without a refusal (Plank #281 regression).");
     }
 
     static void AssertReadBack<T>(Plank.Reading.Logical.ParquetReader reader, int columnIndex, T[] expected)

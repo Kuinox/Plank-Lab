@@ -341,7 +341,7 @@ def emit_case(name, props, record_names, twin, mutations):
     w(f"    public override string[] Clr {{ get; }} = [{', '.join(q(t) for t in types)}];")
     w(f"    public override bool[] Optional {{ get; }} = [{', '.join(optional)}];")
     w(f"    public override string[] UnsetKinds {{ get; }} = [{', '.join(q(k) for k in kinds)}];")
-    w(f"    public override bool AppendLatestSafe => {str(not has_repeated and not has_converter).lower()};")
+    w(f"    public override bool AppendLatestSafe => {str(not has_repeated).lower()};")
     w("")
     w("    public override object? Get(object row, int index) => index switch")
     w("    {")

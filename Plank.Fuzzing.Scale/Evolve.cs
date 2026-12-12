@@ -134,8 +134,8 @@ public static class Evolve
             PhysicalTypes = SchemaTypeEvolutionBehavior.AllowCompatible,
         };
         var options = RowRead.DrawOptions(rng);
-        if (Environment.GetEnvironmentVariable("SCALE_STRICT") != "1" && options.Execution.WorkerCount > 1 && options.MaxReadAheadRowGroups > 0)
-            options = new Plank.RowApi.RowReaderOptions { Execution = options.Execution, MaxReadAheadRowGroups = 0 }; // fuzz/repros/int96-readahead-wrong-timestamps
+        // Read-ahead with several workers used to decode INT96 as INT64 (fuzz/repros/int96-readahead-wrong-timestamps); fixed
+        // by Plank #278, so every drawn reader option is used as is.
         if (Environment.GetEnvironmentVariable("SCALE_KEEP") is { } keep)
         {
             Directory.CreateDirectory(keep);
@@ -151,7 +151,8 @@ public static class Evolve
             if (row.Id != r) throw new Finding($"evolve-int96 row {r}: Id {row.Id}");
             if (want is null || row.Stamp.Ticks != want.Value)
                 throw new Finding($"evolve-int96 row {r}: Stamp {row.Stamp:O} ({row.Stamp.Ticks}), expected {want} (raw {Verify.Hex(t.Spec.Bytes(r))}, workers={options.Execution.WorkerCount})");
-            // row.Key (required Guid) is not read: its generated getter throws for a missing column (fuzz/repros/guid-missing-default).
+            // row.Key (required Guid, missing column) used to throw (fuzz/repros/guid-missing-default); Plank #283 materializes Guid.Empty.
+            if (row.Key != Guid.Empty) throw new Finding($"evolve-int96 row {r}: missing required Guid column read as {row.Key}, expected Guid.Empty");
             if (row.Dec9 != 0 || row.MaybeKey is not null || row.Doc is not null || row.U32 != 0)
                 throw new Finding($"evolve-int96 row {r}: a missing column did not materialize its default");
             r++;

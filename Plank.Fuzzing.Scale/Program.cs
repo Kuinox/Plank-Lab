@@ -422,7 +422,7 @@ static class Program
 
     /// <summary>
     /// The row-group row writer (CreateRowWriter(RowGroupWriter)) over many / large row groups. Rows per group stay
-    /// within RowApiInitialRowCapacity: past it the known #276 overrun corrupts memory (fuzz/FINDINGS.md).
+    /// below, at and above RowApiInitialRowCapacity (Plank #276 fixed the overrun past it: growth must work).
     /// </summary>
     static void RowGroupRowWriter(Rng rng, int tier, List<string> describe)
     {
@@ -438,7 +438,7 @@ static class Program
         var groups = new List<long>();
         for (long left = rows; left > 0;)
         {
-            var n = Math.Min(left, rng.Pick(1L, capacity - 1L, capacity, capacity, rng.Long(capacity) + 1));
+            var n = Math.Min(left, rng.Pick(1L, capacity - 1L, capacity, capacity + 1L, rng.Long(capacity) + 1, 2L * capacity + 3));
             n = Math.Max(1, n);
             groups.Add(n);
             left -= n;
@@ -1029,17 +1029,10 @@ static class Program
             var e = new Expected { Cols = cols, Rows = rows, RowGroupSizes = [.. groups] };
             if (variant == 2)
             {
-                // Known limitation (fuzz/FINDINGS.md): Plank writes a column chunk above 2 GB but its reader refuses it.
-                try
-                {
-                    using var fileSource = new FileReadSource(path);
+                // Plank used to write column chunks above 2 GB that its reader refused (fuzz/FINDINGS.md); since Plank #292 it
+                // reads them, so the read-back is verified like any other file.
+                using (var fileSource = new FileReadSource(path))
                     Verify.PlankLogical(fileSource, e, null, checkMetadata: true);
-                    Console.WriteLine("  NOTE: a > 2 GB column chunk was read back (the limitation is gone)");
-                }
-                catch (NotSupportedException ex) when (ex.Message.Contains("larger than Int32.MaxValue", StringComparison.Ordinal))
-                {
-                    Console.WriteLine("  known: > 2 GB chunk refused by Plank's reader");
-                }
                 Verify.Arrow(path, e);
                 return;
             }

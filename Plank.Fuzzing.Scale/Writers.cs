@@ -81,10 +81,11 @@ public static class Writers
     /// <summary>Writes row groups of global rows [start, start + sum(groups)) into an open writer (no CloseFile).</summary>
     public static void WriteGroups(ParquetWriter writer, ParquetSchema schema, ColSpec[] cols, long[] groups, long start, Rng rng, uint initialPageCapacity = 4096)
     {
-        // Columns created per row group are all kept by the writer until it is disposed (known defect,
-        // fuzz/repros/serialized-column-per-row-group-retained): keep that retention affordable.
+        // Columns created per row group used to be kept by the writer until it was disposed
+        // (fuzz/repros/serialized-column-per-row-group-retained); Plank #304 releases them when the row group completes, so
+        // only one group's columns need to be affordable (a regression shows up as memory growth / OOM).
         var perGroupColumns = rng.Chance(30)
-            && (double)groups.Length * cols.Length * Math.Max(4u, initialPageCapacity) * 400 < 1e9;
+            && (double)cols.Length * Math.Max(4u, initialPageCapacity) * 400 < 1e9;
         var shared = new object?[cols.Length];
         foreach (var n in groups)
         {

@@ -98,8 +98,8 @@ internal sealed class RowRouteSettings
             2 => 1000,
             3 => 4096,
             4 => 1024 * 1024,
-            // int.MaxValue itself is accepted by validation but makes the buffer pool overflow:
-            // fuzz/repros/rowapi-page-size-int-max. Kept out of the draw so it cannot mask other faults.
+            // int.MaxValue made the buffer pool overflow (fuzz/repros/rowapi-page-size-int-max); since Plank #279 Validate
+            // rejects it, so drawing it would only turn route inputs into refusals. OPT1 (OptionsSweepCases) checks the bound.
             _ => 1 << 29
         };
         // Lz4Legacy (6) is read-only by design: asking the writer for it is rejected input, not a bug.

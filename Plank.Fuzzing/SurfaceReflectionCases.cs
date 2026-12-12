@@ -34,7 +34,7 @@ internal static class SurfaceReflectionCases
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"SRF1 defaultNullRefs=[{string.Join("; ", DefaultNullRefs)}] runs={_runs} types={_types} constructed={_constructed} laws={_laws} defaults={_defaults} indexProbes={_indices}");
+                $"SRF1 runs={_runs} types={_types} constructed={_constructed} laws={_laws} defaults={_defaults} indexProbes={_indices}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -296,13 +296,10 @@ internal static class SurfaceReflectionCases
     {
         var name = $"{type.FullName}.ctor({string.Join(",", ctor.GetParameters().Select(static p => p.ParameterType.Name))})";
         _laws++;
-        // Guard the throw-on-first-call library defect (fuzz/repros/chunk-info-equality) so the other laws keep running.
+        // The InlineArray equality defect (fuzz/repros/chunk-info-equality) is fixed by Plank #286: any throw is a fault again.
         bool Eq(object x, object y)
         {
             try { return x.Equals(y); }
-            catch (NotSupportedException e) when (e.Message.Contains("InlineArray", StringComparison.Ordinal)
-                && Environment.GetEnvironmentVariable("PLANK_FUZZ_STRICT_INLINEARRAY_EQUALITY") != "1")
-            { return true; }
             catch (Exception e) { Fail($"{name}: Equals threw {e.GetType().Name}: {e.Message}"); return false; }
         }
 
@@ -316,7 +313,6 @@ internal static class SurfaceReflectionCases
             if (!Eq(a, b) || !Eq(b, a)) Fail($"{name}: two instances built from the same arguments are not equal (or Equals is asymmetric).");
             int ha, hb;
             try { ha = a.GetHashCode(); hb = b.GetHashCode(); }
-            catch (NotSupportedException e) when (e.Message.Contains("InlineArray", StringComparison.Ordinal)) { ha = hb = 0; }
             catch (Exception e) { Fail($"{name}: GetHashCode threw {e.GetType().Name}: {e.Message}"); return; }
             if (ha != hb) Fail($"{name}: equal instances have different hash codes.");
             if (a.GetHashCode() != ha) Fail($"{name}: GetHashCode is not stable.");
@@ -328,7 +324,6 @@ internal static class SurfaceReflectionCases
             if (a.Equals(new object())) Fail($"{name}: Equals(foreign object) is true.");
             _ = a.ToString();
         }
-        catch (NotSupportedException e) when (e.Message.Contains("InlineArray", StringComparison.Ordinal)) { }
         catch (InvalidOperationException e) when (e.Message.StartsWith("SRF1", StringComparison.Ordinal)) { throw; }
         catch (Exception e) { Fail($"{name}: Equals(null)/Equals(object)/ToString threw {e.GetType().Name}: {e.Message}"); }
 
@@ -384,20 +379,11 @@ internal static class SurfaceReflectionCases
             Run(name + ".Dispose", () => dispose.Invoke(instance, null));
     }
 
-    // default(struct) members that throw NullReferenceException (instead of a defined InvalidOperationException) are a
-    // low-severity library finding (fuzz/FINDINGS.md, "default struct handles"); they are counted and listed, not faulted,
-    // unless PLANK_FUZZ_STRICT_DEFAULT_STRUCTS=1.
-    static readonly SortedSet<string> DefaultNullRefs = new(StringComparer.Ordinal);
-
+    // default(struct) members that threw NullReferenceException were a library finding ("default struct handles"),
+    // fixed by Plank #280 (InvalidOperationException): an NRE is a fault again (PLANK_FUZZ_STRICT_DEFAULT_STRUCTS is gone).
     static void Run(string what, Func<object?> action)
     {
         try { action(); }
-        catch (TargetInvocationException e) when (e.InnerException is NullReferenceException
-            && Environment.GetEnvironmentVariable("PLANK_FUZZ_STRICT_DEFAULT_STRUCTS") != "1")
-        {
-            lock (DefaultNullRefs)
-                DefaultNullRefs.Add(what);
-        }
         catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException or NotSupportedException or ObjectDisposedException
             or ArgumentException or CorruptParquetException) { }
         catch (TargetInvocationException e)

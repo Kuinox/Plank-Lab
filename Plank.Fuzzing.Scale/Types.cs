@@ -361,12 +361,8 @@ public sealed class LType
     {
         var raw = Unit == TimeUnit.Millis ? Spec.Int32(r) : Spec.Int64(r);
         var perDay = Unit switch { TimeUnit.Millis => 86_400_000L, TimeUnit.Micros => 86_400_000_000L, _ => 86_400_000_000_000L };
-        // Known defect (fuzz/repros/time-nanos-negative-accepted): TIME(NANOS) -1..-99 reads as 00:00:00. Tolerated unless strict.
-        if (Unit == TimeUnit.Nanos && raw is > -100 and < 0 && Environment.GetEnvironmentVariable("SCALE_STRICT") != "1")
-        {
-            Interlocked.Increment(ref KnownTimeNanosNegative);
-            return new TimeOnly(0);
-        }
+        // TIME(NANOS) -1..-99 used to read as 00:00:00 (fuzz/repros/time-nanos-negative-accepted); since Plank #298 every
+        // negative value is refused, so the old tolerance (and SCALE_STRICT for it) is gone.
         if (raw < 0 || raw >= perDay) return null;
         var ticks = Unit switch { TimeUnit.Millis => raw * 10_000, TimeUnit.Micros => raw * 10, _ => raw / 100 };
         return new TimeOnly(ticks);

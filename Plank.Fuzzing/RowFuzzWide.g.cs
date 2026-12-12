@@ -479,10 +479,9 @@ static class RowFuzzWideRoutes
         var append = new ParquetAppendOptions
         {
             PreserveExistingMetadata = c.NextBool(),
-            // The Tag column uses a value converter, and appending to the latest row group of an
-            // existing file fails on such columns (fuzz/repros/dataset-append-latest-converter),
-            // so for the wide schemas that option is off unless PLANK_FUZZ_APPEND_LATEST_CONVERTER=1.
-            AppendToLatestRowGroup = c.NextBool() && Environment.GetEnvironmentVariable("PLANK_FUZZ_APPEND_LATEST_CONVERTER") == "1",
+            // The Tag column uses a value converter; appending to the latest row group failed on such columns
+            // (fuzz/repros/dataset-append-latest-converter) until Plank #285, so it is drawn again (deep: repeated, unsupported).
+            AppendToLatestRowGroup = c.NextBool() && true,
             WriterOptions = s.WriterOptions()
         };
         var failAt = c.NextInt(0, 3) == 0 ? c.NextInt(1, 40) : 0;
@@ -1280,10 +1279,9 @@ static class RowFuzzWideNullableRoutes
         var append = new ParquetAppendOptions
         {
             PreserveExistingMetadata = c.NextBool(),
-            // The Tag column uses a value converter, and appending to the latest row group of an
-            // existing file fails on such columns (fuzz/repros/dataset-append-latest-converter),
-            // so for the wide schemas that option is off unless PLANK_FUZZ_APPEND_LATEST_CONVERTER=1.
-            AppendToLatestRowGroup = c.NextBool() && Environment.GetEnvironmentVariable("PLANK_FUZZ_APPEND_LATEST_CONVERTER") == "1",
+            // The Tag column uses a value converter; appending to the latest row group failed on such columns
+            // (fuzz/repros/dataset-append-latest-converter) until Plank #285, so it is drawn again (deep: repeated, unsupported).
+            AppendToLatestRowGroup = c.NextBool() && true,
             WriterOptions = s.WriterOptions()
         };
         var failAt = c.NextInt(0, 3) == 0 ? c.NextInt(1, 40) : 0;
@@ -2072,9 +2070,8 @@ static class RowFuzzFlatNullableRoutes
         var append = new ParquetAppendOptions
         {
             PreserveExistingMetadata = c.NextBool(),
-            // The Tag column uses a value converter, and appending to the latest row group of an
-            // existing file fails on such columns (fuzz/repros/dataset-append-latest-converter),
-            // so for the wide schemas that option is off unless PLANK_FUZZ_APPEND_LATEST_CONVERTER=1.
+            // The Tag column uses a value converter; appending to the latest row group failed on such columns
+            // (fuzz/repros/dataset-append-latest-converter) until Plank #285, so it is drawn again (deep: repeated, unsupported).
             AppendToLatestRowGroup = c.NextBool() && true,
             WriterOptions = s.WriterOptions()
         };
@@ -2597,9 +2594,8 @@ static class RowFuzzDeepRoutes
         var append = new ParquetAppendOptions
         {
             PreserveExistingMetadata = c.NextBool(),
-            // The Tag column uses a value converter, and appending to the latest row group of an
-            // existing file fails on such columns (fuzz/repros/dataset-append-latest-converter),
-            // so for the wide schemas that option is off unless PLANK_FUZZ_APPEND_LATEST_CONVERTER=1.
+            // The Tag column uses a value converter; appending to the latest row group failed on such columns
+            // (fuzz/repros/dataset-append-latest-converter) until Plank #285, so it is drawn again (deep: repeated, unsupported).
             AppendToLatestRowGroup = c.NextBool() && false,
             WriterOptions = s.WriterOptions()
         };

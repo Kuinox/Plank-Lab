@@ -23,13 +23,13 @@ internal static class PhysicalReaderSurfaceCases
     internal const byte Marker = 0xC5;
     internal static ReadOnlySpan<byte> Magic => "PHY1"u8;
 
-    static long _knownInlineArray, _runs, _pages, _chunks, _bloomProbes, _ordinalProbes;
+    static long _runs, _pages, _chunks, _bloomProbes, _ordinalProbes;
 
     static PhysicalReaderSurfaceCases()
     {
         if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1")
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.Error.WriteLine(
-                $"PHY1 knownInlineArrayEquality={_knownInlineArray} runs={_runs} chunks={_chunks} pages={_pages} bloomProbes={_bloomProbes} ordinalProbes={_ordinalProbes}");
+                $"PHY1 runs={_runs} chunks={_chunks} pages={_pages} bloomProbes={_bloomProbes} ordinalProbes={_ordinalProbes}");
     }
 
     sealed class Cur(ReadOnlySpan<byte> data)
@@ -308,15 +308,7 @@ internal static class PhysicalReaderSurfaceCases
     {
         bool result;
         try { result = check(); }
-        catch (NotSupportedException e) when (e.Message.Contains("InlineArray", StringComparison.Ordinal)
-            && Environment.GetEnvironmentVariable("PLANK_FUZZ_STRICT_INLINEARRAY_EQUALITY") != "1")
-        {
-            // Library bug, fuzz/FINDINGS.md "ParquetColumnChunkInfo value equality": the generated record-struct Equals /
-            // GetHashCode throw over the [InlineArray] member. Skipped (counted) so the rest of the route keeps checking;
-            // set PLANK_FUZZ_STRICT_INLINEARRAY_EQUALITY=1 to make it a fault again.
-            _knownInlineArray++; if (Environment.GetEnvironmentVariable("PLANK_ORACLE_COUNTERS") == "1") Console.Error.WriteLine("KNOWN " + name);
-            return;
-        }
+        // The InlineArray equality defect (Plank #286) is fixed: every throw is a fault.
         catch (Exception e) { Fail(what, $"{name} threw {e.GetType().Name}: {e.Message}"); return; }
         if (result != expected)
             Fail(what, $"{name} returned {result}, expected {expected}.");

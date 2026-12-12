@@ -394,9 +394,8 @@ static class @S@Routes
         var append = new ParquetAppendOptions
         {
             PreserveExistingMetadata = c.NextBool(),
-            // The Tag column uses a value converter, and appending to the latest row group of an
-            // existing file fails on such columns (fuzz/repros/dataset-append-latest-converter),
-            // so for the wide schemas that option is off unless PLANK_FUZZ_APPEND_LATEST_CONVERTER=1.
+            // The Tag column uses a value converter; appending to the latest row group failed on such columns
+            // (fuzz/repros/dataset-append-latest-converter) until Plank #285, so it is drawn again (deep: repeated, unsupported).
             AppendToLatestRowGroup = c.NextBool() && @APPENDLATEST@,
             WriterOptions = s.WriterOptions()
         };
@@ -757,7 +756,7 @@ public sealed class RowFuzzIdConverter : ParquetValueConverter<RowFuzzId, int>
 """)
 for n, nl in (("RowFuzzWide", False), ("RowFuzzWideNullable", True)):
     print(emit_class(n, nl))
-    print(ROUTES.replace("@S@", n).replace("@APPENDLATEST@", 'Environment.GetEnvironmentVariable("PLANK_FUZZ_APPEND_LATEST_CONVERTER") == "1"'))
+    print(ROUTES.replace("@S@", n).replace("@APPENDLATEST@", "true"))
 # A converter-free nullable copy, for the dataset appends that re-read the latest row group.
 print(emit_class("RowFuzzFlatNullable", True, NO_CONVERTER))
 print(ROUTES.replace("@S@", "RowFuzzFlatNullable").replace("@APPENDLATEST@", "true"))
