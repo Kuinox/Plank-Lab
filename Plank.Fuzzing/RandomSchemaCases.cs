@@ -18,7 +18,7 @@ public static partial class PlankRowApiFuzzTarget
             return;
         var kase = cases[((c.NextByte() << 8) | c.NextByte()) % cases.Length];
         var settings = RowRouteSettings.Draw(ref c);
-        var route = c.NextInt(0, 3);
+        var route = c.NextInt(0, 4); // 3: Append (#303) mixed with GetRow across Reset
         var groups = c.NextInt(1, 4);
         var mask = settings.ProjectionMask(kase.ColumnCount);
         if (settings.ProjectionMode == 0)

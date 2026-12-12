@@ -89,6 +89,46 @@ internal sealed class Rnd900Case : RandomSchemaCase
             return stream.ToArray();
         }
 
+        if (route == 3)
+        {
+            // #303 Append batches mixed with GetRow; a first pass writes the rows reversed to a scratch stream, then
+            // Reset moves the completed writer to the real stream, so recycled slots (#306) held other rows.
+            var typed = new Rnd900[rows.Length];
+            for (var i = 0; i < rows.Length; i++) typed[i] = (Rnd900)rows[i];
+            using var scratch = new MemoryStream();
+            using (var writer = Rnd900.CreateRowWriter(scratch, options))
+            {
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    var source = typed;
+                    if (pass == 0) { source = (Rnd900[])typed.Clone(); Array.Reverse(source); }
+                    else writer.Reset(stream);
+                    var at = 0;
+                    var step = pass;
+                    while (at < source.Length)
+                    {
+                        var n = Math.Min(source.Length - at, (step % 3) switch { 0 => 1, 1 => 3, _ => 7 });
+                        if (step++ % 2 == 0)
+                            writer.Append(source.AsSpan(at, n));
+                        else
+                        {
+                            for (var k = at; k < at + n; k++)
+                            {
+                                var v = source[k];
+                                var unset = UnsetColumns.Of(v);
+                                var r = writer.GetRow();
+                                r.Seq = v.Seq;
+                                if ((unset & 2) == 0) r.P0 = v.P0;
+                            }
+                        }
+                        at += n;
+                    }
+                    writer.Complete();
+                }
+            }
+            return stream.ToArray();
+        }
+
         using (var writer = Rnd900.CreateRowWriter(stream, options))
         {
             if (route == 1)
@@ -283,6 +323,46 @@ internal sealed class Rnd900vCase : RandomSchemaCase
                     break;
             }
             parquetWriter.CloseFile();
+            return stream.ToArray();
+        }
+
+        if (route == 3)
+        {
+            // #303 Append batches mixed with GetRow; a first pass writes the rows reversed to a scratch stream, then
+            // Reset moves the completed writer to the real stream, so recycled slots (#306) held other rows.
+            var typed = new Rnd900v[rows.Length];
+            for (var i = 0; i < rows.Length; i++) typed[i] = (Rnd900v)rows[i];
+            using var scratch = new MemoryStream();
+            using (var writer = Rnd900v.CreateRowWriter(scratch, options))
+            {
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    var source = typed;
+                    if (pass == 0) { source = (Rnd900v[])typed.Clone(); Array.Reverse(source); }
+                    else writer.Reset(stream);
+                    var at = 0;
+                    var step = pass;
+                    while (at < source.Length)
+                    {
+                        var n = Math.Min(source.Length - at, (step % 3) switch { 0 => 1, 1 => 3, _ => 7 });
+                        if (step++ % 2 == 0)
+                            writer.Append(source.AsSpan(at, n));
+                        else
+                        {
+                            for (var k = at; k < at + n; k++)
+                            {
+                                var v = source[k];
+                                var unset = UnsetColumns.Of(v);
+                                var r = writer.GetRow();
+                                r.Seq = v.Seq;
+                                if ((unset & 2) == 0) r.P0 = v.P0;
+                            }
+                        }
+                        at += n;
+                    }
+                    writer.Complete();
+                }
+            }
             return stream.ToArray();
         }
 

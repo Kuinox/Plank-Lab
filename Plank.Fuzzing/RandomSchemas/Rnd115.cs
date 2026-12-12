@@ -132,6 +132,52 @@ internal sealed class Rnd115Case : RandomSchemaCase
             return stream.ToArray();
         }
 
+        if (route == 3)
+        {
+            // #303 Append batches mixed with GetRow; a first pass writes the rows reversed to a scratch stream, then
+            // Reset moves the completed writer to the real stream, so recycled slots (#306) held other rows.
+            var typed = new Rnd115[rows.Length];
+            for (var i = 0; i < rows.Length; i++) typed[i] = (Rnd115)rows[i];
+            using var scratch = new MemoryStream();
+            using (var writer = Rnd115.CreateRowWriter(scratch, options))
+            {
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    var source = typed;
+                    if (pass == 0) { source = (Rnd115[])typed.Clone(); Array.Reverse(source); }
+                    else writer.Reset(stream);
+                    var at = 0;
+                    var step = pass;
+                    while (at < source.Length)
+                    {
+                        var n = Math.Min(source.Length - at, (step % 3) switch { 0 => 1, 1 => 3, _ => 7 });
+                        if (step++ % 2 == 0)
+                            writer.Append(source.AsSpan(at, n));
+                        else
+                        {
+                            for (var k = at; k < at + n; k++)
+                            {
+                                var v = source[k];
+                                var unset = UnsetColumns.Of(v);
+                                var r = writer.GetRow();
+                                r.Seq = v.Seq;
+                                if ((unset & 2) == 0) r.P0 = v.P0;
+                                if ((unset & 4) == 0) r.P1 = v.P1;
+                                r.P2 = v.P2;
+                                if ((unset & 16) == 0) r.P3 = v.P3;
+                                if ((unset & 32) == 0) r.P4 = v.P4;
+                                r.P5 = v.P5;
+                                r.P6 = v.P6;
+                            }
+                        }
+                        at += n;
+                    }
+                    writer.Complete();
+                }
+            }
+            return stream.ToArray();
+        }
+
         using (var writer = Rnd115.CreateRowWriter(stream, options))
         {
             if (route == 1)
@@ -377,6 +423,52 @@ internal sealed class Rnd115vCase : RandomSchemaCase
                     break;
             }
             parquetWriter.CloseFile();
+            return stream.ToArray();
+        }
+
+        if (route == 3)
+        {
+            // #303 Append batches mixed with GetRow; a first pass writes the rows reversed to a scratch stream, then
+            // Reset moves the completed writer to the real stream, so recycled slots (#306) held other rows.
+            var typed = new Rnd115v[rows.Length];
+            for (var i = 0; i < rows.Length; i++) typed[i] = (Rnd115v)rows[i];
+            using var scratch = new MemoryStream();
+            using (var writer = Rnd115v.CreateRowWriter(scratch, options))
+            {
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    var source = typed;
+                    if (pass == 0) { source = (Rnd115v[])typed.Clone(); Array.Reverse(source); }
+                    else writer.Reset(stream);
+                    var at = 0;
+                    var step = pass;
+                    while (at < source.Length)
+                    {
+                        var n = Math.Min(source.Length - at, (step % 3) switch { 0 => 1, 1 => 3, _ => 7 });
+                        if (step++ % 2 == 0)
+                            writer.Append(source.AsSpan(at, n));
+                        else
+                        {
+                            for (var k = at; k < at + n; k++)
+                            {
+                                var v = source[k];
+                                var unset = UnsetColumns.Of(v);
+                                var r = writer.GetRow();
+                                r.Seq = v.Seq;
+                                if ((unset & 2) == 0) r.P0 = v.P0;
+                                if ((unset & 4) == 0) r.P1 = v.P1;
+                                r.P2 = v.P2;
+                                if ((unset & 16) == 0) r.P3 = v.P3;
+                                if ((unset & 32) == 0) r.P4 = v.P4;
+                                r.P5 = v.P5;
+                                r.P6 = v.P6;
+                            }
+                        }
+                        at += n;
+                    }
+                    writer.Complete();
+                }
+            }
             return stream.ToArray();
         }
 
