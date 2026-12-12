@@ -265,7 +265,7 @@ internal static class MetadataTrustCases
                 case 7 when chunk.OffsetIndex is { Count: > 0 } oi:
                 {
                     var i = c.Int(0, oi.Count);
-                    footerReservedForPointer.Add(footerStart => oi[i] = (footerStart + 3, oi[i].Size, oi[i].FirstRow)); kind = "oi-into-footer"; break;
+                    footerReservedForPointer.Add(footerStart => { if (i < oi.Count) oi[i] = (footerStart + 3, oi[i].Size, oi[i].FirstRow); }); kind = "oi-into-footer"; break; // a later oi-drop may remove the entry
                 }
                 case 8 when chunk.ColumnIndex is { Count: > 0 } ci:
                 {

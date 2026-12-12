@@ -296,7 +296,10 @@ Real AVX-512 run of #300 (kuinox-desktop, `Avx512F.IsSupported` true, 2026-12-12
 64-bit BYTE_STREAM_SPLIT AVX-512 loop and the 32-bit AVX-512 branch: 140M values checked across the three read APIs,
 34M vs Arrow, 72k tier comparisons (all tiers natively), 3,000 spec ALP files + 1,475 mutants: 0 faults. (The
 `DOTNET_EnableAVX512F=0` reference run still reported AVX-512 enabled on this runtime; the scalar reference comes from the
-mirror tiers.) MET1 scale: 100,000 inputs / 1.86M path checks: only the counted known extent-trust classes.
+mirror tiers.) MET1 scale: 220,000 inputs / 3.9M path checks (ovh: 170k; kuinox-desktop AVX-512: 50k): only the counted known extent-trust
+classes (one harness crash on the desktop shard: a deferred "offset index into the footer" lie indexing an entry a later
+"oi-drop" lie removed; fixed). CON1 concurrency totals: 2,405 concurrent writes byte-identical to serial, 1,788 concurrent
+reads: clean.
 
 ## THE canary (revealed 2026-11-28; external report by CurtHagenlocher) — re-found by the fuzzer
 
