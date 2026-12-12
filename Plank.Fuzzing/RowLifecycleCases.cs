@@ -102,14 +102,16 @@ internal static class RowLifecycleCases
         var target = c.Pick(1UL, 17UL, fixedRowBytes * (ulong)c.Int(1, 300) - 1, fixedRowBytes * (ulong)c.Int(1, 300),
             fixedRowBytes * (ulong)c.Int(1, 300) + 1, 4096UL, 1UL << 20, 128UL << 20);
         target = Math.Max(1, target);
-        var files = new Step[c.Int(1, 4)][];
+        // PLANK_RGL1_SCALE=k (k > 1): up to k x more rows per step, more steps and files (scale runs; slow).
+        var scale = int.TryParse(Environment.GetEnvironmentVariable("PLANK_RGL1_SCALE"), out var scaleSetting) && scaleSetting > 1 ? scaleSetting : 1;
+        var files = new Step[c.Int(1, scale > 1 ? 6 : 4)][];
         for (var f = 0; f < files.Length; f++)
         {
-            var steps = new Step[c.Int(0, 12)];
+            var steps = new Step[c.Int(0, scale > 1 ? 30 : 12)];
             for (var s = 0; s < steps.Length; s++)
             {
                 var append = c.Bool();
-                var count = append ? c.Pick(0, 1, 2, 255, 256, 257, 511, 513, c.Int(0, 700)) : c.Int(1, 40);
+                var count = append ? c.Pick(0, 1, 2, 255, 256, 257, 511, 513, c.Int(0, 700), c.Int(0, 700 * scale)) : c.Int(1, 40 * scale);
                 steps[s] = new Step(append, count, c.Int(0, 1 << columns));
             }
             files[f] = steps;
