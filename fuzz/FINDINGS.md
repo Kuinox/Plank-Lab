@@ -380,6 +380,12 @@ accesses, 0 violations), CON1 35 inputs in 5-input chunks (429 concurrent writes
 seed set exceed 5 GiB: the poisoning pool quarantines every returned buffer until the run ends, a harness sizing limit),
 structured mutator 717,519 mutants (foreign seeds normal + checked, writer-matrix): only the canary and #293.
 Plank master moved to 166c90e (#322: release workflow only, no library change): no rerun needed.
+Rotation 3 (rest) + 4: RGL1 checked 8,000 inputs (1,006 fault runs; 1.2G checked accesses, 0 violations), MET1
+1,200,000 inputs (22.2M path checks; checked 304M accesses, 0 violations), structured mutator 605,107 mutants (foreign
+normal + checked, writer-matrix checked): only the canary and #293. The checked runs report the canary as PLANK-OOB in
+four dictionary-literal kernels, all 1-2 bytes past the payload under a hybrid-overflow mutant: INT64 11-bit core
+(ColumnChunkReader.cs:4113/4115), INT32 11-bit core (:4021) and INT64 wide scalar (:4213), besides the documented INT32
+small-width core: the canary fix has to bound the literal group count before dispatch, not patch one kernel.
 Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
 throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
