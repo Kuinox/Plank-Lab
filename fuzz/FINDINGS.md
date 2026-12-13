@@ -400,6 +400,10 @@ inputs (3,795 fault runs, 2,074 fired, 0 writes after a fault, 974 retries refus
 mutator 714,626 mutants (checked 1.77G accesses): only the canary (PLANK-OOB at the sibling kernels above) and #293.
 Campaign total so far: MET1 4.84M inputs, RGL1 ~111k inputs (~13.7k fault runs), structured mutator ~2.65M mutants,
 CON1 ~120 inputs: no new library finding.
+Rotation 6 on Plank master 8bdd619: MET1 1,000,000 inputs (18.5M path checks, only the counted classes), RGL1 30,000
+inputs (3,730 fault runs, 2,077 fired, 0 writes after a fault, 9 known encoder leaks), structured mutator 583,054
+mutants (foreign + writer-matrix): only the canary. The #293 class (`values-havoc` twin disagreement "RLE run length must
+be positive", ~50 per foreign shard on b822735) is gone: #308 fixes it.
 Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
 throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
