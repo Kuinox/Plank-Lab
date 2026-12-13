@@ -413,6 +413,12 @@ leaks), structured mutator ~253,000 mutants (writer-matrix + partial foreign rou
 canary (PLANK-OOB at the INT64 wide scalar kernel). The foreign-seed structured shards were OOM-killed at 3 GiB in round
 2; replayed locally the same round peaks at 1.56 GB RSS and completes (pod memory also counts the unpacked runtime and
 scratch): harness sizing, structured shards now get 4 GiB.
+Rotation 9 on 8bdd619: MET1 1,200,000 inputs (22.3M path checks; checked 304M accesses, 0 violations), RGL1 checked
+8,000 inputs (1,022 fault runs, 3 known encoder leaks; 1.18G accesses, 0 violations), structured mutator 670,460 mutants
+(foreign normal + checked at 4 GiB, writer-matrix checked; 3.07G checked accesses): only the canary (PLANK-OOB at the
+INT32 11-bit core :4021 and INT64 wide scalar :4198). #293 class stays gone. Campaign total on b822735 + 8bdd619: MET1
+9.24M inputs, RGL1 ~209k inputs (~26k fault runs), structured mutator ~4.8M mutants, CON1 ~120 inputs: no new library
+finding beyond rows 15-18.
 Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
 throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
