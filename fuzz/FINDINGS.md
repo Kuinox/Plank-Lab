@@ -10,6 +10,15 @@ on them.
 
 ## Round 2 (2026-12-12, Plank master b822735) — delta: code changed since 3a6a28a
 
+**Status on Plank master 8bdd619 (2026-12-13, #307-#311 merged; delta's repros rerun):** fixed — page-scan-64bit-chunk
+(#311), logical-reader-index-page (#307), truncated-bounds-interop FLBA half (#309: FLBA bounds now at the type
+length, exact). Still open — truncated-bounds-interop STRING half (bounds still cut mid-codepoint, invalid UTF-8),
+pruned-scan-ignores-row-count (needs #314), row-reader-trusts-chunk-start, append-latest-out-of-range,
+dictionary-page-over-int-max (not rerun: needs ~6 GB; no related change), encoder-scratch-leak-on-rent-failure,
+nanosecond-rounding-int64-vs-int96, nested-decimal-fixed-len-refused, oversize page buffer (6 HCK1 seeds, needs #315).
+Corpus seeds of HCK1/RGL1/BSA1/CON1/MET1/TRN1/RRS1/RRD1 (121) and the 401 reader-foreign seeds on 8bdd619: only the
+oversize-page class remains; no regression.
+
 - **#292 follow-up: the page-location scan is still 32-bit** (`PageMetadataReader.ScanPageLocations`, behind
   `ParquetColumnChunkMetadata.OpenPages()` and the page pruner when a chunk has no offset index). #292 moved
   `ParquetPageCursor` to `long` but the scan keeps `(uint)(chunkLength - offset - HeaderLength)` and
