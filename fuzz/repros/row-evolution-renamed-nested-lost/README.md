@@ -29,3 +29,10 @@ nested class property that is `null`, but the generated `DefaultOf` returns `new
 **oracle gap in the harness** (expected value for a missing group), not a library bug. AFL now treats the exact signature as
 known (`rre1-missing-group-default`) so it keeps exploring. To close it: print the actual value (null expected) in
 `CompareEvolved`, and make `DefaultOf` return null for group columns (`fuzz/tools/gen_random_schemas.py`).
+
+## Update (afl2, later 2026-12-13)
+
+On Plank-Lab master with the newer library pin (build of 2026-12-13 ~06:00 UTC) all five repro inputs and two newer AFL
+variants replay **clean** with the normal replay driver, so the fault does not reproduce any more: either the library
+changed the missing-group materialisation, or the oracle was adjusted meanwhile. It reproduced on Plank b822735 with
+the harness of 2026-12-12 (replay driver built from `agents/afl2/bin-old`, now deleted). Keep the inputs as regression seeds.
