@@ -848,3 +848,8 @@ Triaged as not Plank defects (scale driver, 2026-11-28): Arrow C++ writes `±FLT
 extreme value is an infinity (a valid, inexact bound that Plank reports exactly as stored; the `arrow` mode checks bounds, not
 equality); `BufferChunkSizeBytes` of 1–4095 bytes with large initial buffer sizes makes segment tables of
 `initial / chunk` entries per buffer (GBs per writer; a drawn-options artefact, the driver keeps the product small).
+
+- **RRE1 (random-schema evolution): renamed nested-object property reads back different (unclassified, AFL round 2).**
+  18 AFL inputs (Rnd404/580/690/957/981 shapes, "drop Pn; rename P0", MaterializeDefault + AllowRequiredToOptional) fail with
+  `evolved read lost 'P0' (<nested class>) at row 0`. Library bug or oracle gap not decided yet. Repros:
+  [`repros/row-evolution-renamed-nested-lost/`](repros/row-evolution-renamed-nested-lost/).
