@@ -404,6 +404,10 @@ Rotation 6 on Plank master 8bdd619: MET1 1,000,000 inputs (18.5M path checks, on
 inputs (3,730 fault runs, 2,077 fired, 0 writes after a fault, 9 known encoder leaks), structured mutator 583,054
 mutants (foreign + writer-matrix): only the canary. The #293 class (`values-havoc` twin disagreement "RLE run length must
 be positive", ~50 per foreign shard on b822735) is gone: #308 fixes it.
+Rotation 7 on 8bdd619 (normal + checked): MET1 1,200,000 inputs (22.2M path checks; checked 304M accesses, 0
+violations), RGL1 checked 8,000 inputs (1,016 fault runs, 2 known encoder leaks; 1.29G accesses, 0 violations),
+structured mutator 675,263 mutants (2.86G checked accesses): only the canary, reported as PLANK-OOB at the INT32
+small-width core (ColumnChunkReader.cs:3954 on 8bdd619) and the INT64 wide scalar kernel (:4199). #293 class stays gone.
 Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
 throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
