@@ -32,7 +32,6 @@ known (`rre1-missing-group-default`) so it keeps exploring. To close it: print t
 
 ## Update (afl2, later 2026-12-13)
 
-On Plank-Lab master with the newer library pin (build of 2026-12-13 ~06:00 UTC) all five repro inputs and two newer AFL
-variants replay **clean** with the normal replay driver, so the fault does not reproduce any more: either the library
-changed the missing-group materialisation, or the oracle was adjusted meanwhile. It reproduced on Plank b822735 with
+On Plank-Lab master (library pin unchanged: Plank b822735; harness build of 2026-12-13 ~06:00 UTC) all five repro inputs and two newer AFL
+variants replay **clean** with the normal replay driver, so the fault does not reproduce any more: the library is the same, so the harness oracle changed meanwhile (consistent with the oracle-gap classification). It reproduced on Plank b822735 with
 the harness of 2026-12-12 (replay driver built from `agents/afl2/bin-old`, now deleted). Keep the inputs as regression seeds.
