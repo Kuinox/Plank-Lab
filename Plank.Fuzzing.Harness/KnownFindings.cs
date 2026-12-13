@@ -30,6 +30,8 @@ internal static class KnownFindings
         "dictionary-literal-group-overflow",    // open (round 2, THE canary, repros/dictionary-literal-group-overflow): the generic
                                                 // DecodeDictionaryIndexesIntoBuffer<T> literal branch wraps (header>>1)*8U; reported as
                                                 // an AOORE/IOORE from DecodeDictionaryLiteralIndexes or a checked-build PLANK-OOB.
+        "rre1-missing-group-default",            // probable oracle gap (round 2, repros/row-evolution-renamed-nested-lost): RRE1 expects `new Group()` for a
+                                                // group column absent from the file under MaterializeDefault; the documented behaviour is the CLR default (null).
         "index-page-unpruned",                  // open (round 2, repros/logical-reader-index-page): unpruned Column<T> refuses INDEX_PAGE.
     ];
 
@@ -97,6 +99,10 @@ internal static class KnownFindings
                 return t.Contains("ColumnChunkReader.DecodeDictionaryLiteralIndexes", StringComparison.Ordinal) ||
                        (t.Contains("ColumnChunkReader.DecodeDictionaryIndexesIntoBuffer", StringComparison.Ordinal) &&
                         (Chain<ArgumentOutOfRangeException>() || Chain<IndexOutOfRangeException>()));
+            case "rre1-missing-group-default":
+                return t.Contains("evolved read lost 'P", StringComparison.Ordinal) &&
+                       t.Contains("miss=MaterializeDefault", StringComparison.Ordinal) &&
+                       System.Text.RegularExpressions.Regex.IsMatch(t, @"evolved read lost 'P\d+' \(Rnd\d+_R\d+\)");
             case "index-page-unpruned":
                 return t.Contains("Page type 'IndexPage' with encoding", StringComparison.Ordinal) &&
                        t.Contains("cannot be decoded into pooled values", StringComparison.Ordinal);

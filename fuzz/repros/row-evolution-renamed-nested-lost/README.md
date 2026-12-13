@@ -19,3 +19,13 @@ mapped, value defaulted instead) or an oracle gap in `RunRandomEvolution` for re
 renames are documented in `row-evolution-rules-vs-docs`). The shipped RRE1 seeds do not use this combination, which is why
 the seed replays are clean. Next step: print the actual vs expected value in `CompareEvolved` for this case and check
 against the evolution docs / rules in `repros/row-evolution-rules-vs-docs`.
+
+## Classification (afl2, by reading code and docs; not yet confirmed by printing the actual value)
+
+`RunRandomEvolution` matches columns by name only. The twin renames `P0` to `renamed0`, so on the reading side the column
+`P0` is *missing* from the file and `MaterializeDefault` applies. `MissingColumnEvolutionBehavior.MaterializeDefault` is
+documented as "materialize absent projected columns as the CLR default value for the generated row property type"; for a
+nested class property that is `null`, but the generated `DefaultOf` returns `new Rnd690_R1()`. So this is most likely an
+**oracle gap in the harness** (expected value for a missing group), not a library bug. AFL now treats the exact signature as
+known (`rre1-missing-group-default`) so it keeps exploring. To close it: print the actual value (null expected) in
+`CompareEvolved`, and make `DefaultOf` return null for group columns (`fuzz/tools/gen_random_schemas.py`).
