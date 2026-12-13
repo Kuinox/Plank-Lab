@@ -386,6 +386,11 @@ normal + checked, writer-matrix checked): only the canary and #293. The checked 
 four dictionary-literal kernels, all 1-2 bytes past the payload under a hybrid-overflow mutant: INT64 11-bit core
 (ColumnChunkReader.cs:4113/4115), INT32 11-bit core (:4021) and INT64 wide scalar (:4213), besides the documented INT32
 small-width core: the canary fix has to bound the literal group count before dispatch, not patch one kernel.
+Rotation 4 (rest) + 5: MET1 1,200,000 inputs (22.3M path checks; checked 304M accesses, 0 violations), RGL1 30,000
+inputs (3,795 fault runs, 2,074 fired, 0 writes after a fault, 974 retries refused, 2 known encoder leaks), structured
+mutator 714,626 mutants (checked 1.77G accesses): only the canary (PLANK-OOB at the sibling kernels above) and #293.
+Campaign total so far: MET1 4.84M inputs, RGL1 ~111k inputs (~13.7k fault runs), structured mutator ~2.65M mutants,
+CON1 ~120 inputs: no new library finding.
 Retry on the faulted pipeline writer (flat and nested; 236 retries in 958 more fault runs): more rows + Complete always
 throw, and Reset to a fresh stream is always refused (never a silently completed file).
 RRS1 round 2: random schemas regenerated with seeds 5-8 (1,740 generated, 1,158 accepted, rejections only PLANKGEN003/004
